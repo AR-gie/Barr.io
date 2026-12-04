@@ -1,0 +1,10 @@
+{
+  "description": "Streamlines design-to-development by converting Figma designs into interactive, user-friendly web applications for efficient project delivery.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
