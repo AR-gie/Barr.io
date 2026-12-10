@@ -2,11 +2,14 @@ import { FormEvent, useEffect, useMemo, useRef, useState } from "react"
 import LoadingCoin from "./LoadingCoin"
 import SessionConfirmModal from "./SessionConfirmModal"
 import type {
+  BarangayInformation,
+  BarangayOfficial,
   CreatedAnnouncement,
   AttachmentLink,
   CustomForm,
   CustomQuestion,
   FormTableInstance,
+  ManagedContentStatus,
   ResidentRequest,
   ResidentResponse,
   ResidentFormKind,
@@ -33,6 +36,10 @@ import {
   downloadResponsePdf,
   downloadTemplatePdf,
 } from "./lib/exports"
+import {
+  getRequestDocumentModel,
+  splitDocumentText,
+} from "./lib/requestDocumentTemplate"
 import { IT_ADMIN_USER_ID } from "./lib/adminIdentity"
 import "./admin.css"
 
@@ -1861,18 +1868,79 @@ function AdminDocuments({
 }
 
 function AnnouncementCreator({
+  announcements,
   onCreate,
+  onUpdate,
+  onDelete,
+  onStatusChange,
   forms,
 }: {
+  announcements: CreatedAnnouncement[]
   onCreate: (announcement: CreatedAnnouncement) => Promise<void>
+  onUpdate: (
+    announcement: CreatedAnnouncement,
+  ) => Promise<{ announcement: CreatedAnnouncement; warning?: string }>
+  onDelete: (id: string) => Promise<string | undefined>
+  onStatusChange: (id: string, status: ManagedContentStatus) => Promise<void>
   forms: CustomForm[]
 }) {
   const [published, setPublished] = useState("")
   const [category, setCategory] = useState("")
   const [image, setImage] = useState("")
   const [imageFile, setImageFile] = useState<File | undefined>()
+  const [removeImage, setRemoveImage] = useState(false)
+  const [editingAnnouncement, setEditingAnnouncement] =
+    useState<CreatedAnnouncement | null>(null)
+  const [listView, setListView] = useState<"current" | "trash">("current")
+  const [confirmation, setConfirmation] = useState<{
+    id: string
+    action: "trash" | "delete"
+  } | null>(null)
   const [error, setError] = useState("")
   const [saving, setSaving] = useState(false)
+  const editorRef = useRef<HTMLFormElement | null>(null)
+
+  useEffect(() => {
+    if (!editingAnnouncement) return
+
+    const frame = window.requestAnimationFrame(() => {
+      editorRef.current?.scrollIntoView({
+        behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
+          ? "auto"
+          : "smooth",
+        block: "start",
+      })
+      editorRef.current
+        ?.querySelector<HTMLInputElement>('input[name="title"]')
+        ?.focus({ preventScroll: true })
+    })
+
+    return () => window.cancelAnimationFrame(frame)
+  }, [editingAnnouncement])
+
+  function startEditing(announcement: CreatedAnnouncement) {
+    if (announcement.status === "trash") return
+    const categories = ["Community", "Maintenance", "Event", "Health", "Safety"]
+    setEditingAnnouncement(announcement)
+    setCategory(
+      categories.includes(announcement.tag) ? announcement.tag : "Custom",
+    )
+    setImage(announcement.image ?? "")
+    setImageFile(undefined)
+    setRemoveImage(false)
+    setPublished("")
+    setError("")
+    setConfirmation(null)
+  }
+
+  function stopEditing() {
+    setEditingAnnouncement(null)
+    setCategory("")
+    setImage("")
+    setImageFile(undefined)
+    setRemoveImage(false)
+    setError("")
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -1901,12 +1969,15 @@ function AnnouncementCreator({
           throw new Error("The announcement link must use HTTP or HTTPS.")
         }
       }
-      await onCreate({
-        date: new Date().toLocaleDateString("en-US", {
-          month: "short",
-          day: "2-digit",
-          year: "numeric",
-        }),
+      const announcement: CreatedAnnouncement = {
+        id: editingAnnouncement?.id,
+        date:
+          editingAnnouncement?.date ??
+          new Date().toLocaleDateString("en-US", {
+            month: "short",
+            day: "2-digit",
+            year: "numeric",
+          }),
         tag:
           category === "Custom"
             ? String(data.get("customTag"))
@@ -1918,17 +1989,536 @@ function AnnouncementCreator({
         externalUrl: externalUrl || undefined,
         image: image || undefined,
         imageFile,
-      })
-      setPublished("Announcement published to the resident home page.")
+        removeImage,
+      }
+
+      if (editingAnnouncement) {
+        const result = await onUpdate(announcement)
+        setPublished(
+          result.warning ?? "Announcement updated on the resident home page.",
+        )
+      } else {
+        await onCreate(announcement)
+        setPublished("Announcement published to the resident home page.")
+      }
+      stopEditing()
       setCategory("")
       setImage("")
       setImageFile(undefined)
+      setRemoveImage(false)
       form.reset()
     } catch (reason) {
       setError(
         reason instanceof Error
           ? reason.message
-          : "Could not publish announcement.",
+          : editingAnnouncement
+            ? "Could not update announcement."
+            : "Could not publish announcement.",
+      )
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function changeAnnouncementStatus(
+    announcement: CreatedAnnouncement,
+    status: ManagedContentStatus,
+  ) {
+    if (!announcement.id) return
+    setSaving(true)
+    setError("")
+    setPublished("")
+    try {
+      await onStatusChange(announcement.id, status)
+      if (status === "trash" && editingAnnouncement?.id === announcement.id) {
+        stopEditing()
+      }
+      setConfirmation(null)
+      setPublished(
+        status === "trash"
+          ? "Announcement moved to Trash."
+          : `Announcement ${status === "active" ? "enabled" : "disabled"}.`,
+      )
+    } catch (reason) {
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : "Could not update announcement.",
+      )
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function deleteAnnouncementPermanently(
+    announcement: CreatedAnnouncement,
+  ) {
+    if (!announcement.id || announcement.status !== "trash") {
+      setError("Move the announcement to Trash before deleting it.")
+      return
+    }
+    setSaving(true)
+    setError("")
+    setPublished("")
+    try {
+      const warning = await onDelete(announcement.id)
+      setConfirmation(null)
+      setPublished(warning ?? "Announcement permanently deleted.")
+    } catch (reason) {
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : "Could not delete announcement.",
+      )
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const currentAnnouncements = announcements.filter(
+    (announcement) => announcement.status !== "trash",
+  )
+  const trashedAnnouncements = announcements.filter(
+    (announcement) => announcement.status === "trash",
+  )
+
+  return (
+    <div className="announcement-management">
+      <section className="announcement-management-list">
+        <div className="creation-form-heading">
+          <span>RESIDENT HOME PAGE</span>
+          <h2>Manage announcements</h2>
+          <p>
+            Disabled announcements stay visible to residents, but their links
+            and form actions are unavailable. Trash is hidden from residents.
+          </p>
+        </div>
+        <div className="admin-creation-tabs form-management-tabs">
+          <button
+            type="button"
+            className={listView === "current" ? "active" : ""}
+            onClick={() => setListView("current")}
+          >
+            Announcements
+          </button>
+          <button
+            type="button"
+            className={listView === "trash" ? "active" : ""}
+            onClick={() => setListView("trash")}
+          >
+            Trash ({trashedAnnouncements.length})
+          </button>
+        </div>
+        {listView === "current" ? (
+          currentAnnouncements.length ? (
+            <div className="announcement-management-items">
+              {currentAnnouncements.map((announcement) => {
+                const status = announcement.status ?? "active"
+                const confirmTrash =
+                  confirmation?.action === "trash" &&
+                  confirmation.id === announcement.id
+                return (
+                  <article
+                    className="announcement-management-item"
+                    key={announcement.id ?? announcement.title}
+                  >
+                    <div className="managed-content-summary">
+                      <span
+                        className={`managed-status managed-status--${status}`}
+                      >
+                        {status === "active" ? "Enabled" : "Disabled"}
+                      </span>
+                      <span>{announcement.tag}</span>
+                      <h3>{announcement.title}</h3>
+                      <p>{announcement.date}</p>
+                    </div>
+                    <div className="announcement-management-actions">
+                      {confirmTrash ? (
+                        <>
+                          <span>Move this announcement to Trash?</span>
+                          <button
+                            type="button"
+                            disabled={saving}
+                            onClick={() =>
+                              void changeAnnouncementStatus(
+                                announcement,
+                                "trash",
+                              )
+                            }
+                          >
+                            Confirm
+                          </button>
+                          <button
+                            type="button"
+                            disabled={saving}
+                            onClick={() => setConfirmation(null)}
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            disabled={saving}
+                            onClick={() => startEditing(announcement)}
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            disabled={saving}
+                            onClick={() =>
+                              void changeAnnouncementStatus(
+                                announcement,
+                                status === "active" ? "disabled" : "active",
+                              )
+                            }
+                          >
+                            {status === "active" ? "Disable" : "Enable"}
+                          </button>
+                          <button
+                            className="managed-content-danger"
+                            type="button"
+                            disabled={saving}
+                            onClick={() =>
+                              setConfirmation({
+                                id: announcement.id ?? "",
+                                action: "trash",
+                              })
+                            }
+                          >
+                            Move to Trash
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </article>
+                )
+              })}
+            </div>
+          ) : (
+            <p className="managed-content-empty">
+              No announcements have been published.
+            </p>
+          )
+        ) : trashedAnnouncements.length ? (
+          <div className="announcement-management-items">
+            {trashedAnnouncements.map((announcement) => {
+              const confirmDelete =
+                confirmation?.action === "delete" &&
+                confirmation.id === announcement.id
+              return (
+                <article
+                  className="announcement-management-item"
+                  key={announcement.id ?? announcement.title}
+                >
+                  <div className="managed-content-summary">
+                    <span className="managed-status managed-status--trash">
+                      In Trash
+                    </span>
+                    <span>{announcement.tag}</span>
+                    <h3>{announcement.title}</h3>
+                    <p>{announcement.date}</p>
+                  </div>
+                  <div className="announcement-management-actions">
+                    {confirmDelete ? (
+                      <>
+                        <span>Permanently delete this announcement?</span>
+                        <button
+                          className="managed-content-danger"
+                          type="button"
+                          disabled={saving}
+                          onClick={() =>
+                            void deleteAnnouncementPermanently(announcement)
+                          }
+                        >
+                          Delete permanently
+                        </button>
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => setConfirmation(null)}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        className="managed-content-danger"
+                        type="button"
+                        disabled={saving}
+                        onClick={() =>
+                          setConfirmation({
+                            id: announcement.id ?? "",
+                            action: "delete",
+                          })
+                        }
+                      >
+                        Delete permanently
+                      </button>
+                    )}
+                  </div>
+                </article>
+              )
+            })}
+          </div>
+        ) : (
+          <p className="managed-content-empty">Trash is empty.</p>
+        )}
+        {error && <p role="alert">{error}</p>}
+        {published && <p className="creation-success">{published}</p>}
+      </section>
+      <form
+        className="creation-form"
+        key={editingAnnouncement?.id ?? "new"}
+        ref={editorRef}
+        onSubmit={submit}
+      >
+        <div className="creation-form-heading">
+          <span>RESIDENT HOME PAGE</span>
+          <h2>
+            {editingAnnouncement ? "Edit announcement" : "Create announcement"}
+          </h2>
+          <p>
+            {editingAnnouncement
+              ? "Update the notice residents see in their announcement feed."
+              : "Publish a notice that residents will see in their announcement feed."}
+          </p>
+        </div>
+        <label>
+          Announcement title
+          <input
+            name="title"
+            defaultValue={editingAnnouncement?.title ?? ""}
+            placeholder="Enter a clear title"
+            required
+          />
+        </label>
+        <label>
+          Category
+          <select
+            name="tag"
+            value={category}
+            onChange={(event) => setCategory(event.target.value)}
+            required
+          >
+            <option value="" disabled>
+              Select a category
+            </option>
+            <option>Community</option>
+            <option>Maintenance</option>
+            <option>Event</option>
+            <option>Health</option>
+            <option>Safety</option>
+            <option>Custom</option>
+          </select>
+        </label>
+        {category === "Custom" && (
+          <label>
+            Custom category
+            <input
+              name="customTag"
+              defaultValue={
+                editingAnnouncement &&
+                ![
+                  "Community",
+                  "Maintenance",
+                  "Event",
+                  "Health",
+                  "Safety",
+                ].includes(editingAnnouncement.tag)
+                  ? editingAnnouncement.tag
+                  : ""
+              }
+              placeholder="Enter a category name"
+              required
+            />
+          </label>
+        )}
+        <label>
+          Announcement image
+          <input
+            name="image"
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            onChange={(event) => {
+              const file = event.target.files?.[0]
+              if (!file) return
+              setImageFile(file)
+              setRemoveImage(false)
+              const reader = new FileReader()
+              reader.onload = () => setImage(String(reader.result))
+              reader.readAsDataURL(file)
+            }}
+          />
+          <small>Optional · JPG, PNG, or WebP · up to 5 MB</small>
+        </label>
+        {image && (
+          <div className="announcement-upload-preview">
+            <img src={image} alt="Announcement preview" />
+            <button
+              type="button"
+              onClick={() => {
+                setImage("")
+                setImageFile(undefined)
+                setRemoveImage(Boolean(editingAnnouncement?.image))
+              }}
+            >
+              Remove image
+            </button>
+          </div>
+        )}
+        <label>
+          Message
+          <textarea
+            name="body"
+            defaultValue={editingAnnouncement?.body ?? ""}
+            placeholder="Write the announcement details"
+            required
+          />
+        </label>
+        <label>
+          Resident form <span>(optional)</span>
+          <select
+            name="formTarget"
+            defaultValue={
+              editingAnnouncement?.linkedFormKind
+                ? `resident:${editingAnnouncement.linkedFormKind}`
+                : editingAnnouncement?.linkedFormId
+                  ? `custom:${editingAnnouncement.linkedFormId}`
+                  : ""
+            }
+          >
+            <option value="">No form button</option>
+            <optgroup label="Forms & registration">
+              {announcementResidentForms.map((form) => (
+                <option key={form.kind} value={`resident:${form.kind}`}>
+                  {form.title}
+                </option>
+              ))}
+            </optgroup>
+            <optgroup label="Custom resident forms">
+              {forms
+                .filter((form) => form.status === "active")
+                .map((form) => (
+                  <option key={form.id} value={`custom:${form.id}`}>
+                    {form.title}
+                  </option>
+                ))}
+            </optgroup>
+          </select>
+          {forms.filter((form) => form.status === "active").length === 0 && (
+            <small>
+              Built-in forms are ready to link. Create a custom form to link one
+              of those too.
+            </small>
+          )}
+        </label>
+        <label>
+          External link <span>(optional)</span>
+          <input
+            name="externalUrl"
+            type="url"
+            defaultValue={editingAnnouncement?.externalUrl ?? ""}
+            placeholder="https://youtube.com/..."
+          />
+          <small>Residents will see an “Open link” button.</small>
+        </label>
+        {error && <p role="alert">{error}</p>}
+        <div className="announcement-form-actions">
+          {editingAnnouncement && (
+            <button type="button" onClick={stopEditing} disabled={saving}>
+              Cancel editing
+            </button>
+          )}
+          <button
+            className="admin-solid-action"
+            disabled={saving}
+            aria-busy={saving}
+            aria-label={
+              saving
+                ? editingAnnouncement
+                  ? "Saving announcement"
+                  : "Publishing announcement"
+                : undefined
+            }
+          >
+            {saving ? (
+              <LoadingCoin size="inline" />
+            ) : editingAnnouncement ? (
+              "Save changes"
+            ) : (
+              "Publish announcement"
+            )}
+          </button>
+        </div>
+        {published && <p className="creation-success">{published}</p>}
+      </form>
+    </div>
+  )
+}
+
+function BarangayPageCreator({
+  information,
+  onSave,
+}: {
+  information: BarangayInformation
+  onSave: (information: BarangayInformation) => Promise<BarangayInformation>
+}) {
+  const [section, setSection] = useState<"officials" | "about">("officials")
+  const [officials, setOfficials] = useState(information.officials)
+  const [aboutText, setAboutText] = useState(information.aboutText)
+  const [error, setError] = useState("")
+  const [saved, setSaved] = useState("")
+  const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    setOfficials(information.officials)
+    setAboutText(information.aboutText)
+  }, [information])
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setError("")
+    setSaved("")
+    setSaving(true)
+    try {
+      if (section === "officials") {
+        for (const official of officials) {
+          if (!official.name.trim() || !official.position.trim()) {
+            throw new Error("Each official needs a name and position.")
+          }
+          for (const [label, url, file] of [
+            ["Profile photo", official.photoUrl, official.photoFile],
+            ["Signature image", official.signatureUrl, official.signatureFile],
+          ] as const) {
+            if (url && !file) {
+              const imageUrl = new URL(url)
+              if (!["http:", "https:"].includes(imageUrl.protocol)) {
+                throw new Error(`${label} links must use HTTP or HTTPS.`)
+              }
+            }
+          }
+        }
+      }
+
+      const updated = await onSave({
+        aboutText,
+        officials,
+      })
+      setOfficials(updated.officials)
+      setAboutText(updated.aboutText)
+      setSaved(
+        section === "officials"
+          ? "Barangay officials saved."
+          : "About Barangay saved.",
+      )
+    } catch (reason) {
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : "Could not save barangay page content.",
       )
     } finally {
       setSaving(false)
@@ -1936,158 +2526,393 @@ function AnnouncementCreator({
   }
 
   return (
-    <form className="creation-form" onSubmit={submit}>
-      <div className="creation-form-heading">
-        <span>RESIDENT HOME PAGE</span>
-        <h2>Create announcement</h2>
-        <p>
-          Publish a notice that residents will see in their announcement feed.
-        </p>
-      </div>
-      <label>
-        Announcement title
-        <input name="title" placeholder="Enter a clear title" required />
-      </label>
-      <label>
-        Category
-        <select
-          name="tag"
-          value={category}
-          onChange={(event) => setCategory(event.target.value)}
-          required
+    <section className="barangay-page-editor">
+      <div className="admin-creation-tabs barangay-page-editor-tabs">
+        <button
+          className={section === "officials" ? "active" : ""}
+          type="button"
+          onClick={() => setSection("officials")}
         >
-          <option value="" disabled>
-            Select a category
-          </option>
-          <option>Community</option>
-          <option>Maintenance</option>
-          <option>Event</option>
-          <option>Health</option>
-          <option>Safety</option>
-          <option>Custom</option>
-        </select>
-      </label>
-      {category === "Custom" && (
-        <label>
-          Custom category
-          <input
-            name="customTag"
-            placeholder="Enter a category name"
-            required
-          />
-        </label>
-      )}
-      <label>
-        Announcement image
-        <input
-          name="image"
-          type="file"
-          accept="image/png,image/jpeg,image/webp"
-          onChange={(event) => {
-            const file = event.target.files?.[0]
-            if (!file) {
-              setImage("")
-              setImageFile(undefined)
-              return
-            }
-            setImageFile(file)
-            const reader = new FileReader()
-            reader.onload = () => setImage(String(reader.result))
-            reader.readAsDataURL(file)
-          }}
-        />
-        <small>Optional · JPG, PNG, or WebP</small>
-      </label>
-      {image && (
-        <div className="announcement-upload-preview">
-          <img src={image} alt="Announcement preview" />
-          <button
-            type="button"
-            onClick={() => {
-              setImage("")
-              setImageFile(undefined)
-            }}
-          >
-            Remove image
-          </button>
-        </div>
-      )}
-      <label>
-        Message
-        <textarea
-          name="body"
-          placeholder="Write the announcement details"
-          required
-        />
-      </label>
-      <label>
-        Resident form <span>(optional)</span>
-        <select name="formTarget" defaultValue="">
-          <option value="">No form button</option>
-          <optgroup label="Forms & registration">
-            {announcementResidentForms.map((form) => (
-              <option key={form.kind} value={`resident:${form.kind}`}>
-                {form.title}
-              </option>
-            ))}
-          </optgroup>
-          <optgroup label="Custom resident forms">
-            {forms
-              .filter((form) => form.status === "active")
-              .map((form) => (
-                <option key={form.id} value={`custom:${form.id}`}>
-                  {form.title}
-                </option>
+          Barangay Officials
+        </button>
+        <button
+          className={section === "about" ? "active" : ""}
+          type="button"
+          onClick={() => setSection("about")}
+        >
+          About Barangay
+        </button>
+      </div>
+      <form className="creation-form" onSubmit={save}>
+        {section === "officials" ? (
+          <>
+            <div className="creation-form-heading">
+              <span>PUBLIC BARANGAY PAGE</span>
+              <h2>Barangay Officials</h2>
+              <p>
+                Add and edit profiles shown to residents. Profile pictures are
+                optional. Add an official signature image and assign document
+                signatory roles here.
+              </p>
+            </div>
+            <fieldset className="official-document-roles">
+              <legend>Document signatories</legend>
+              <p>
+                Select an official for each role. Leave either selection blank
+                to leave that signature line empty.
+              </p>
+              <label>
+                Lupon member / conciliator
+                <select
+                  value={
+                    officials.find((official) => official.isConciliator)?.id ??
+                    ""
+                  }
+                  onChange={(event) =>
+                    {
+                      const officialId = event.target.value
+                      setOfficials((current) =>
+                        current.map((official) => ({
+                          ...official,
+                          isConciliator: official.id === officialId,
+                        })),
+                      )
+                    }
+                  }
+                >
+                  <option value="">Not assigned</option>
+                  {officials
+                    .filter((official) => official.name.trim())
+                    .map((official) => (
+                      <option key={official.id} value={official.id}>
+                        {official.name} · {official.position}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <label>
+                Barangay chairman / captain
+                <select
+                  value={
+                    officials.find((official) => official.isChairman)?.id ?? ""
+                  }
+                  onChange={(event) =>
+                    {
+                      const officialId = event.target.value
+                      setOfficials((current) =>
+                        current.map((official) => ({
+                          ...official,
+                          isChairman: official.id === officialId,
+                        })),
+                      )
+                    }
+                  }
+                >
+                  <option value="">Not assigned</option>
+                  {officials
+                    .filter((official) => official.name.trim())
+                    .map((official) => (
+                      <option key={official.id} value={official.id}>
+                        {official.name} · {official.position}
+                      </option>
+                    ))}
+                </select>
+              </label>
+            </fieldset>
+            <div className="barangay-official-editor-list">
+              {officials.map((official, index) => (
+                <article className="barangay-official-editor" key={official.id}>
+                  <div className="barangay-official-editor-heading">
+                    <h3>Official {index + 1}</h3>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setOfficials((current) =>
+                          current.filter((item) => item.id !== official.id),
+                        )
+                      }
+                    >
+                      Remove
+                    </button>
+                  </div>
+                  <label>
+                    Name
+                    <input
+                      value={official.name}
+                      onChange={(event) =>
+                        setOfficials((current) =>
+                          current.map((item) =>
+                            item.id === official.id
+                              ? { ...item, name: event.target.value }
+                              : item,
+                          ),
+                        )
+                      }
+                      required
+                    />
+                  </label>
+                  <label>
+                    Position
+                    <input
+                      value={official.position}
+                      onChange={(event) =>
+                        setOfficials((current) =>
+                          current.map((item) =>
+                            item.id === official.id
+                              ? { ...item, position: event.target.value }
+                              : item,
+                          ),
+                        )
+                      }
+                      required
+                    />
+                  </label>
+                  {official.photoUrl && (
+                    <div className="official-photo-editor-preview">
+                      <img
+                        src={official.photoUrl}
+                        alt={`${official.name || "Official"} profile preview`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOfficials((current) =>
+                            current.map((item) =>
+                              item.id === official.id
+                                ? {
+                                    ...item,
+                                    photoUrl: undefined,
+                                    photoPath: undefined,
+                                    photoFile: undefined,
+                                  }
+                                : item,
+                            ),
+                          )
+                        }
+                      >
+                        Remove picture
+                      </button>
+                    </div>
+                  )}
+                  <label>
+                    Profile picture <span>(optional)</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={(event) => {
+                        const file = event.target.files?.[0]
+                        if (!file) return
+                        const reader = new FileReader()
+                        reader.onload = () =>
+                          setOfficials((current) =>
+                            current.map((item) =>
+                              item.id === official.id
+                                ? {
+                                    ...item,
+                                    photoFile: file,
+                                    photoUrl: String(reader.result),
+                                  }
+                                : item,
+                            ),
+                          )
+                        reader.readAsDataURL(file)
+                      }}
+                    />
+                    <small>JPG, PNG, or WebP · up to 5 MB</small>
+                  </label>
+                  {official.signatureUrl && (
+                    <div className="official-signature-editor-preview">
+                      <img
+                        src={official.signatureUrl}
+                        alt={`${official.name || "Official"} signature preview`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOfficials((current) =>
+                            current.map((item) =>
+                              item.id === official.id
+                                ? {
+                                    ...item,
+                                    signatureUrl: undefined,
+                                    signaturePath: undefined,
+                                    signatureFile: undefined,
+                                  }
+                                : item,
+                            ),
+                          )
+                        }
+                      >
+                        Remove signature
+                      </button>
+                    </div>
+                  )}
+                  <label>
+                    Signature image <span>(optional)</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={(event) => {
+                        const file = event.target.files?.[0]
+                        if (!file) return
+                        const reader = new FileReader()
+                        reader.onload = () =>
+                          setOfficials((current) =>
+                            current.map((item) =>
+                              item.id === official.id
+                                ? {
+                                    ...item,
+                                    signatureFile: file,
+                                    signatureUrl: String(reader.result),
+                                  }
+                                : item,
+                            ),
+                          )
+                        reader.readAsDataURL(file)
+                      }}
+                    />
+                    <small>
+                      JPG, PNG, or WebP · up to 5 MB. Used on generated
+                      documents.
+                    </small>
+                  </label>
+                  <label>
+                    Short bio <span>(optional)</span>
+                    <textarea
+                      value={official.bio}
+                      onChange={(event) =>
+                        setOfficials((current) =>
+                          current.map((item) =>
+                            item.id === official.id
+                              ? { ...item, bio: event.target.value }
+                              : item,
+                          ),
+                        )
+                      }
+                    />
+                  </label>
+                </article>
               ))}
-          </optgroup>
-        </select>
-        {forms.filter((form) => form.status === "active").length === 0 && (
-          <small>
-            Built-in forms are ready to link. Create a custom form to link one
-            of those too.
-          </small>
+            </div>
+            <button
+              className="admin-outline-action"
+              type="button"
+              onClick={() =>
+                setOfficials((current) => [
+                  ...current,
+                  {
+                    id: crypto.randomUUID(),
+                    name: "",
+                    position: "",
+                    bio: "",
+                  },
+                ])
+              }
+            >
+              Add official
+            </button>
+          </>
+        ) : (
+          <>
+            <div className="creation-form-heading">
+              <span>PUBLIC BARANGAY PAGE</span>
+              <h2>About Barangay</h2>
+              <p>
+                Edit the single block of text residents see in the About
+                Barangay section.
+              </p>
+            </div>
+            <label>
+              About Barangay
+              <textarea
+                className="barangay-about-editor"
+                value={aboutText}
+                onChange={(event) => setAboutText(event.target.value)}
+                required
+              />
+            </label>
+          </>
         )}
-      </label>
-      <label>
-        External link <span>(optional)</span>
-        <input
-          name="externalUrl"
-          type="url"
-          placeholder="https://youtube.com/..."
-        />
-        <small>Residents will see an “Open link” button.</small>
-      </label>
-      {error && <p role="alert">{error}</p>}
-      <button
-        className="admin-solid-action"
-        disabled={saving}
-        aria-busy={saving}
-        aria-label={saving ? "Publishing announcement" : undefined}
-      >
-        {saving ? <LoadingCoin size="inline" /> : "Publish announcement"}
-      </button>
-      {published && <p className="creation-success">{published}</p>}
-    </form>
+        {error && <p role="alert">{error}</p>}
+        <button
+          className="admin-solid-action"
+          disabled={saving}
+          aria-busy={saving}
+        >
+          {saving ? <LoadingCoin size="inline" /> : "Save page content"}
+        </button>
+        {saved && (
+          <p className="creation-success" role="status">
+            {saved}
+          </p>
+        )}
+      </form>
+    </section>
   )
 }
 
 function FormBuilder({
+  forms,
   onCreate,
+  onUpdate,
+  onStatusChange,
+  onDelete,
 }: {
+  forms: CustomForm[]
   onCreate: (form: CustomForm) => Promise<void>
+  onUpdate: (form: CustomForm) => Promise<{ form: CustomForm; warning?: string }>
+  onStatusChange: (id: string, status: ManagedContentStatus) => Promise<void>
+  onDelete: (id: string) => Promise<string | undefined>
 }) {
   const [title, setTitle] = useState("")
   const [description, setDescription] = useState("")
   const [message, setMessage] = useState("")
   const [error, setError] = useState("")
   const [saving, setSaving] = useState(false)
+  const [editingForm, setEditingForm] = useState<CustomForm | null>(null)
+  const [listView, setListView] = useState<"current" | "trash">("current")
+  const [confirmation, setConfirmation] = useState<{
+    id: string
+    action: "trash" | "delete"
+  } | null>(null)
+  const nextQuestionId = useRef(2)
   const [questions, setQuestions] = useState<CustomQuestion[]>([
     { id: 1, label: "", type: "short", options: [], required: true },
   ])
+  const currentForms = forms.filter((form) => form.status !== "trash")
+  const trashedForms = forms.filter((form) => form.status === "trash")
+  const visibleFormCount =
+    currentForms.length + announcementResidentForms.length
+
+  function resetEditor() {
+    setEditingForm(null)
+    setTitle("")
+    setDescription("")
+    nextQuestionId.current = 2
+    setQuestions([
+      { id: 1, label: "", type: "short", options: [], required: true },
+    ])
+  }
+
+  function startEditing(form: CustomForm) {
+    setEditingForm(form)
+    setTitle(form.title)
+    setDescription(form.description)
+    const formQuestions = form.questions.map((question) => ({ ...question }))
+    setQuestions(formQuestions)
+    nextQuestionId.current =
+      Math.max(0, ...formQuestions.map((question) => question.id)) + 1
+    setMessage("")
+    setError("")
+    setConfirmation(null)
+    document
+      .querySelector(".form-builder")
+      ?.scrollIntoView({ behavior: "smooth", block: "start" })
+  }
 
   function updateQuestion(id: number, patch: Partial<CustomQuestion>) {
-    setQuestions(
-      questions.map((question) =>
+    setQuestions((current) =>
+      current.map((question) =>
         question.id === id ? { ...question, ...patch } : question,
       ),
     )
@@ -2095,32 +2920,97 @@ function FormBuilder({
 
   async function save(event: FormEvent) {
     event.preventDefault()
-    if (!title.trim() || questions.some((question) => !question.label.trim()))
+    if (!title.trim() || questions.some((question) => !question.label.trim())) {
+      setError("Enter a title and a label for every question.")
       return
+    }
+
+    const invalidChoices = questions.findIndex(
+      (question) =>
+        question.type === "multiple" &&
+        (question.options.length < 2 ||
+          question.options.some((option) => !option.trim())),
+    )
+    if (invalidChoices !== -1) {
+      setError(
+        `Question ${invalidChoices + 1} needs at least two non-empty options.`,
+      )
+      return
+    }
+
     setSaving(true)
     setError("")
     try {
-      await onCreate({
-        id: Date.now(),
-        title,
-        description,
-        questions,
-      })
-      setMessage(`“${title}” is now available in resident forms.`)
-      setTitle("")
-      setDescription("")
-      setQuestions([
-        {
-          id: Date.now(),
-          label: "",
-          type: "short",
-          options: [],
-          required: true,
-        },
-      ])
+      const form: CustomForm = {
+        ...editingForm,
+        id: editingForm?.id ?? Date.now(),
+        title: title.trim(),
+        description: description.trim(),
+        questions: questions.map((question) => ({
+          ...question,
+          options: question.options.map((option) => option.trim()),
+        })),
+      }
+      if (editingForm) {
+        const result = await onUpdate(form)
+        setMessage(result.warning ?? `“${form.title}” has been updated.`)
+      } else {
+        await onCreate(form)
+        setMessage(`“${form.title}” is now available in resident forms.`)
+      }
+      resetEditor()
     } catch (reason) {
       setError(
-        reason instanceof Error ? reason.message : "Could not publish form.",
+        reason instanceof Error
+          ? reason.message
+          : editingForm
+            ? "Could not update form."
+            : "Could not publish form.",
+      )
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function changeStatus(form: CustomForm, status: ManagedContentStatus) {
+    setSaving(true)
+    setError("")
+    setMessage("")
+    try {
+      await onStatusChange(String(form.id), status)
+      setMessage(
+        status === "trash"
+          ? `“${form.title}” was moved to Trash.`
+          : `“${form.title}” is now ${
+              status === "active" ? "enabled" : "disabled"
+            }.`,
+      )
+      if (status === "trash" && editingForm?.id === form.id) resetEditor()
+      setConfirmation(null)
+    } catch (reason) {
+      setError(
+        reason instanceof Error ? reason.message : "Could not update form.",
+      )
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function deleteForm(form: CustomForm) {
+    if (form.status !== "trash") {
+      setError("Move the form to Trash before deleting it.")
+      return
+    }
+    setSaving(true)
+    setError("")
+    setMessage("")
+    try {
+      const warning = await onDelete(String(form.id))
+      setMessage(warning ?? `“${form.title}” was permanently deleted.`)
+      setConfirmation(null)
+    } catch (reason) {
+      setError(
+        reason instanceof Error ? reason.message : "Could not delete form.",
       )
     } finally {
       setSaving(false)
@@ -2128,118 +3018,456 @@ function FormBuilder({
   }
 
   return (
-    <form className="form-builder" onSubmit={save}>
-      <div className="builder-title-card">
-        <span>DYNAMIC RESIDENT FORM</span>
-        <input
-          className="builder-title-input"
-          value={title}
-          onChange={(event) => setTitle(event.target.value)}
-          placeholder="Untitled form"
-          required
-        />
-        <textarea
-          value={description}
-          onChange={(event) => setDescription(event.target.value)}
-          placeholder="Form description"
-        />
-      </div>
-      <div className="builder-questions">
-        {questions.map((question, index) => (
-          <article className="builder-question" key={question.id}>
-            <div className="builder-question-top">
-              <b>{String(index + 1).padStart(2, "0")}</b>
-              <input
-                value={question.label}
-                onChange={(event) =>
-                  updateQuestion(question.id, { label: event.target.value })
-                }
-                placeholder="Question"
-                required
-              />
-              <select
-                value={question.type}
-                onChange={(event) =>
-                  updateQuestion(question.id, {
-                    type: event.target.value as CustomQuestion["type"],
-                  })
-                }
-              >
-                <option value="short">Short answer</option>
-                <option value="paragraph">Paragraph</option>
-                <option value="multiple">Multiple choice</option>
-              </select>
-            </div>
-            {question.type === "multiple" && (
-              <textarea
-                value={question.options.join("\n")}
-                onChange={(event) =>
-                  updateQuestion(question.id, {
-                    options: event.target.value.split("\n").filter(Boolean),
-                  })
-                }
-                placeholder={"Option 1\nOption 2\nOption 3"}
-              />
-            )}
-            <footer>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={question.required}
-                  onChange={(event) =>
-                    updateQuestion(question.id, {
-                      required: event.target.checked,
-                    })
-                  }
-                />
-                Required
-              </label>
-              {questions.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setQuestions(
-                      questions.filter((item) => item.id !== question.id),
+    <>
+      <section className="form-management-list">
+        <div className="creation-form-heading">
+          <span>RESIDENT FORMS</span>
+          <h2>Manage forms</h2>
+          <p>
+            Built-in resident forms are listed for reference. Custom forms can
+            be edited, disabled, or moved to Trash. Disabled forms remain
+            visible but cannot be submitted; trashed custom forms are hidden.
+          </p>
+        </div>
+        <div className="admin-creation-tabs form-management-tabs">
+          <button
+            type="button"
+            className={listView === "current" ? "active" : ""}
+            onClick={() => setListView("current")}
+          >
+            Forms ({visibleFormCount})
+          </button>
+          <button
+            type="button"
+            className={listView === "trash" ? "active" : ""}
+            onClick={() => setListView("trash")}
+          >
+            Trash ({trashedForms.length})
+          </button>
+        </div>
+        {listView === "current" ? (
+          <div className="managed-content-groups">
+            <section className="managed-content-group">
+              <div className="managed-content-group-heading">
+                <h3>Custom forms</h3>
+                <span>{currentForms.length}</span>
+              </div>
+              {currentForms.length ? (
+                <div className="managed-content-items">
+                  {currentForms.map((form) => {
+                    const status = form.status ?? "active"
+                    const confirmTrash =
+                      confirmation?.id === String(form.id) &&
+                      confirmation.action === "trash"
+                    return (
+                      <article className="managed-content-item" key={form.id}>
+                        <div className="managed-content-summary">
+                          <span
+                            className={`managed-status managed-status--${status}`}
+                          >
+                            {status === "active" ? "Enabled" : "Disabled"}
+                          </span>
+                          <h3>{form.title}</h3>
+                          <p>
+                            {form.description ||
+                              `${form.questions.length} questions`}
+                          </p>
+                        </div>
+                        <div className="managed-content-actions">
+                          {confirmTrash ? (
+                            <>
+                              <span>Move this form to Trash?</span>
+                              <button
+                                type="button"
+                                disabled={saving}
+                                onClick={() => void changeStatus(form, "trash")}
+                              >
+                                Confirm
+                              </button>
+                              <button
+                                type="button"
+                                disabled={saving}
+                                onClick={() => setConfirmation(null)}
+                              >
+                                Cancel
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                disabled={saving}
+                                onClick={() => startEditing(form)}
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                disabled={saving}
+                                onClick={() =>
+                                  void changeStatus(
+                                    form,
+                                    status === "active" ? "disabled" : "active",
+                                  )
+                                }
+                              >
+                                {status === "active" ? "Disable" : "Enable"}
+                              </button>
+                              <button
+                                className="managed-content-danger"
+                                type="button"
+                                disabled={saving}
+                                onClick={() =>
+                                  setConfirmation({
+                                    id: String(form.id),
+                                    action: "trash",
+                                  })
+                                }
+                              >
+                                Move to Trash
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </article>
                     )
-                  }
-                >
-                  Remove question
-                </button>
+                  })}
+                </div>
+              ) : (
+                <p className="managed-content-empty">
+                  No custom forms have been created.
+                </p>
               )}
-            </footer>
-          </article>
-        ))}
-      </div>
-      <div className="builder-actions">
-        <button
-          type="button"
-          onClick={() =>
-            setQuestions([
-              ...questions,
-              {
-                id: Date.now(),
-                label: "",
-                type: "short",
-                options: [],
-                required: true,
-              },
-            ])
-          }
-        >
-          Add question
-        </button>
-        <button
-          className="admin-solid-action"
-          disabled={saving}
-          aria-busy={saving}
-          aria-label={saving ? "Publishing form" : undefined}
-        >
-          {saving ? <LoadingCoin size="inline" /> : "Publish form"}
-        </button>
-      </div>
-      {error && <p role="alert">{error}</p>}
-      {message && <p className="creation-success">{message}</p>}
-    </form>
+            </section>
+            <section className="managed-content-group">
+              <div className="managed-content-group-heading">
+                <h3>Built-in resident forms</h3>
+                <span>{announcementResidentForms.length}</span>
+              </div>
+              <p className="managed-content-group-note">
+                These standard forms are built into the resident app; their
+                contents are maintained in the app.
+              </p>
+              <div className="managed-content-items">
+                {announcementResidentForms.map((form) => (
+                  <article
+                    className="managed-content-item managed-content-item--readonly"
+                    key={form.kind}
+                  >
+                    <div className="managed-content-summary">
+                      <span className="managed-status managed-status--system">
+                        Built-in
+                      </span>
+                      <h3>{form.title}</h3>
+                    </div>
+                    <span className="managed-content-readonly">Read-only</span>
+                  </article>
+                ))}
+              </div>
+            </section>
+          </div>
+        ) : trashedForms.length ? (
+          <div className="managed-content-items">
+            {trashedForms.map((form) => {
+              const confirmDelete =
+                confirmation?.id === String(form.id) &&
+                confirmation.action === "delete"
+              return (
+                <article className="managed-content-item" key={form.id}>
+                  <div className="managed-content-summary">
+                    <span className="managed-status managed-status--trash">
+                      In Trash
+                    </span>
+                    <h3>{form.title}</h3>
+                    <p>
+                      {form.description || `${form.questions.length} questions`}
+                    </p>
+                  </div>
+                  <div className="managed-content-actions">
+                    {confirmDelete ? (
+                      <>
+                        <span>Permanently delete this form?</span>
+                        <button
+                          className="managed-content-danger"
+                          type="button"
+                          disabled={saving}
+                          onClick={() => void deleteForm(form)}
+                        >
+                          Delete permanently
+                        </button>
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => setConfirmation(null)}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        className="managed-content-danger"
+                        type="button"
+                        disabled={saving}
+                        onClick={() =>
+                          setConfirmation({
+                            id: String(form.id),
+                            action: "delete",
+                          })
+                        }
+                      >
+                        Delete permanently
+                      </button>
+                    )}
+                  </div>
+                </article>
+              )
+            })}
+          </div>
+        ) : (
+          <p className="managed-content-empty">Trash is empty.</p>
+        )}
+        {error && <p role="alert">{error}</p>}
+        {message && <p className="creation-success">{message}</p>}
+      </section>
+      <form className="form-builder" onSubmit={save}>
+        <div className="builder-title-card">
+          <span>DYNAMIC RESIDENT FORM</span>
+          <h2>{editingForm ? "Edit form" : "Create form"}</h2>
+          <input
+            className="builder-title-input"
+            value={title}
+            onChange={(event) => setTitle(event.target.value)}
+            placeholder="Untitled form"
+            required
+          />
+          <textarea
+            value={description}
+            onChange={(event) => setDescription(event.target.value)}
+            placeholder="Form description"
+          />
+        </div>
+        <div className="builder-questions">
+          {questions.map((question, index) => (
+            <article className="builder-question" key={question.id}>
+              <div className="builder-question-top">
+                <b>{String(index + 1).padStart(2, "0")}</b>
+                <input
+                  value={question.label}
+                  onChange={(event) =>
+                    updateQuestion(question.id, { label: event.target.value })
+                  }
+                  placeholder="Question"
+                  required
+                />
+                <select
+                  value={question.type}
+                  onChange={(event) => {
+                    const type = event.target.value
+                    if (
+                      type !== "short" &&
+                      type !== "paragraph" &&
+                      type !== "multiple"
+                    ) {
+                      return
+                    }
+                    updateQuestion(question.id, {
+                      type,
+                      options:
+                        type === "multiple" && question.options.length === 0
+                          ? ["", ""]
+                          : question.options,
+                    })
+                  }}
+                >
+                  <option value="short">Short answer</option>
+                  <option value="paragraph">Paragraph</option>
+                  <option value="multiple">Multiple choice</option>
+                </select>
+              </div>
+              {question.type === "multiple" && (
+                <div className="builder-options">
+                  <span>Answer options</span>
+                  {question.options.map((option, optionIndex) => (
+                    <div className="builder-option" key={optionIndex}>
+                      <input
+                        value={option}
+                        onChange={(event) =>
+                          updateQuestion(question.id, {
+                            options: question.options.map((item, index) =>
+                              index === optionIndex ? event.target.value : item,
+                            ),
+                          })
+                        }
+                        placeholder={`Option ${optionIndex + 1}`}
+                        aria-label={`Question ${index + 1}, option ${optionIndex + 1}`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateQuestion(question.id, {
+                            options: question.options.filter(
+                              (_, index) => index !== optionIndex,
+                            ),
+                          })
+                        }
+                        aria-label={`Remove option ${optionIndex + 1}`}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))}
+                  <button
+                    className="builder-add-option"
+                    type="button"
+                    onClick={() =>
+                      updateQuestion(question.id, {
+                        options: [...question.options, ""],
+                      })
+                    }
+                  >
+                    Add option
+                  </button>
+                </div>
+              )}
+              <div className="builder-question-image">
+                <label>
+                  Question image
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0]
+                      event.currentTarget.value = ""
+                      if (!file) return
+                      if (
+                        file.size > 5 * 1024 * 1024 ||
+                        !["image/jpeg", "image/png", "image/webp"].includes(
+                          file.type,
+                        )
+                      ) {
+                        setError(
+                          "Question images must be JPG, PNG, or WebP up to 5 MB.",
+                        )
+                        return
+                      }
+
+                      updateQuestion(question.id, {
+                        imageFile: file,
+                        imagePath: undefined,
+                      })
+                      const reader = new FileReader()
+                      reader.onload = () => {
+                        if (typeof reader.result !== "string") {
+                          setError(
+                            "Could not preview the selected question image.",
+                          )
+                          return
+                        }
+                        setError("")
+                        updateQuestion(question.id, {
+                          imageUrl: reader.result,
+                        })
+                      }
+                      reader.onerror = () =>
+                        setError("Could not read the selected question image.")
+                      reader.readAsDataURL(file)
+                    }}
+                  />
+                </label>
+                {question.imageUrl && (
+                  <div className="builder-image-preview">
+                    <img src={question.imageUrl} alt="Question image preview" />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateQuestion(question.id, {
+                          imageFile: undefined,
+                          imagePath: undefined,
+                          imageUrl: undefined,
+                        })
+                      }
+                    >
+                      Remove image
+                    </button>
+                  </div>
+                )}
+              </div>
+              <footer>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={question.required}
+                    onChange={(event) =>
+                      updateQuestion(question.id, {
+                        required: event.target.checked,
+                      })
+                    }
+                  />
+                  Required
+                </label>
+                {questions.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setQuestions((current) =>
+                        current.filter((item) => item.id !== question.id),
+                      )
+                    }
+                  >
+                    Remove question
+                  </button>
+                )}
+              </footer>
+            </article>
+          ))}
+        </div>
+        <div className="builder-actions">
+          <button
+            type="button"
+            onClick={() =>
+              setQuestions((current) => [
+                ...current,
+                {
+                  id: nextQuestionId.current++,
+                  label: "",
+                  type: "short",
+                  options: [],
+                  required: true,
+                },
+              ])
+            }
+          >
+            Add question
+          </button>
+          {editingForm && (
+            <button type="button" onClick={resetEditor} disabled={saving}>
+              Cancel editing
+            </button>
+          )}
+          <button
+            className="admin-solid-action"
+            disabled={saving}
+            aria-busy={saving}
+            aria-label={
+              saving
+                ? editingForm
+                  ? "Saving form"
+                  : "Publishing form"
+                : undefined
+            }
+          >
+            {saving ? (
+              <LoadingCoin size="inline" />
+            ) : editingForm ? (
+              "Save changes"
+            ) : (
+              "Publish form"
+            )}
+          </button>
+        </div>
+        {error && <p role="alert">{error}</p>}
+      </form>
+    </>
   )
 }
 
@@ -2897,8 +4125,17 @@ function AccountSettings({
 }
 
 function AdminCreation({
+  announcements,
   onAnnouncement,
+  onAnnouncementUpdate,
+  onAnnouncementDelete,
+  onAnnouncementStatusChange,
+  barangayInformation,
+  onSaveBarangayInformation,
   onForm,
+  onFormUpdate,
+  onFormStatusChange,
+  onFormDelete,
   forms,
   roles,
   onCreateStaffAccount,
@@ -2912,8 +4149,29 @@ function AdminCreation({
   auditEvents,
   onRefreshStaffAuditEvents,
 }: {
+  announcements: CreatedAnnouncement[]
   onAnnouncement: (announcement: CreatedAnnouncement) => Promise<void>
+  onAnnouncementUpdate: (
+    announcement: CreatedAnnouncement,
+  ) => Promise<{ announcement: CreatedAnnouncement; warning?: string }>
+  onAnnouncementDelete: (id: string) => Promise<string | undefined>
+  onAnnouncementStatusChange: (
+    id: string,
+    status: ManagedContentStatus,
+  ) => Promise<void>
+  barangayInformation: BarangayInformation
+  onSaveBarangayInformation: (
+    information: BarangayInformation,
+  ) => Promise<BarangayInformation>
   onForm: (form: CustomForm) => Promise<void>
+  onFormUpdate: (
+    form: CustomForm,
+  ) => Promise<{ form: CustomForm; warning?: string }>
+  onFormStatusChange: (
+    id: string,
+    status: ManagedContentStatus,
+  ) => Promise<void>
+  onFormDelete: (id: string) => Promise<string | undefined>
   forms: CustomForm[]
   roles: StaffAccount[]
   onCreateStaffAccount: (
@@ -2950,6 +4208,9 @@ function AdminCreation({
   const [mode, setMode] = useState<"announcement" | "form" | "profile">(
     firstMode,
   )
+  const [contentMode, setContentMode] = useState<"announcements" | "pages">(
+    "announcements",
+  )
   const [auditError, setAuditError] = useState("")
 
   useEffect(() => {
@@ -2971,7 +4232,7 @@ function AdminCreation({
   }, [mode, onRefreshStaffAuditEvents])
 
   return (
-    <main className="admin-content">
+    <main className="admin-content admin-creation-page">
       <PageIntro
         eyebrow="ADMIN TOOLS"
         title="Creation"
@@ -2983,7 +4244,7 @@ function AdminCreation({
             className={mode === "announcement" ? "active" : ""}
             onClick={() => setMode("announcement")}
           >
-            Announcements
+            Announcements & pages
           </button>
         )}
         {canManageForms && (
@@ -3002,9 +4263,47 @@ function AdminCreation({
         </button>
       </div>
       {mode === "announcement" && (
-        <AnnouncementCreator onCreate={onAnnouncement} forms={forms} />
+        <>
+          <div className="admin-creation-tabs admin-creation-subtabs">
+            <button
+              className={contentMode === "announcements" ? "active" : ""}
+              onClick={() => setContentMode("announcements")}
+            >
+              Announcements
+            </button>
+            <button
+              className={contentMode === "pages" ? "active" : ""}
+              onClick={() => setContentMode("pages")}
+            >
+              Barangay page
+            </button>
+          </div>
+          {contentMode === "announcements" ? (
+            <AnnouncementCreator
+              announcements={announcements}
+              onCreate={onAnnouncement}
+              onUpdate={onAnnouncementUpdate}
+              onDelete={onAnnouncementDelete}
+              onStatusChange={onAnnouncementStatusChange}
+              forms={forms}
+            />
+          ) : (
+            <BarangayPageCreator
+              information={barangayInformation}
+              onSave={onSaveBarangayInformation}
+            />
+          )}
+        </>
       )}
-      {mode === "form" && <FormBuilder onCreate={onForm} />}
+      {mode === "form" && (
+        <FormBuilder
+          forms={forms}
+          onCreate={onForm}
+          onUpdate={onFormUpdate}
+          onStatusChange={onFormStatusChange}
+          onDelete={onFormDelete}
+        />
+      )}
       {mode === "profile" && (
         <ProfileCreator
           roles={roles}
@@ -3026,10 +4325,12 @@ function AdminCreation({
 function PrintPreview({
   response,
   template,
+  barangayInformation,
   onClose,
 }: {
   response: ResponseItem | null
   template: typeof templates[number] | null
+  barangayInformation: BarangayInformation
   onClose: () => void
 }) {
   const [attachmentLinks, setAttachmentLinks] = useState<AttachmentLink[]>([])
@@ -3049,7 +4350,7 @@ function PrintPreview({
         details: { count: 1, document: template?.[0] ?? response?.form ?? "" },
       })
       if (template) {
-        await downloadTemplatePdf(template[0], `${assets}/${template[1]}`)
+        await downloadTemplatePdf(template[0], barangayInformation)
       } else if (response) {
         await downloadResponsePdf(response)
       }
@@ -3184,10 +4485,9 @@ function PrintPreview({
             </>
           )}
           {template && (
-            <img
-              className="print-template-image"
-              src={`${assets}/${template[1]}`}
-              alt={template[0]}
+            <RequestDocumentArtwork
+              templateName={template[0]}
+              barangayInformation={barangayInformation}
             />
           )}
         </div>
@@ -3198,14 +4498,23 @@ function PrintPreview({
 
 function RequestPreview({
   request,
+  barangayInformation,
+  processedBy,
   onClose,
   onProcessed,
 }: {
   request: RequestItem
+  barangayInformation: BarangayInformation
+  processedBy: string
   onClose: () => void
   onProcessed: () => Promise<void>
 }) {
   const template = getRequestTemplate(request)
+  const processedDate = new Intl.DateTimeFormat("en-PH", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  }).format(new Date())
   const [working, setWorking] = useState(false)
   const [error, setError] = useState("")
   const [message, setMessage] = useState("")
@@ -3223,9 +4532,10 @@ function RequestPreview({
       })
       await downloadRequestPdf(
         request,
-        template
-          ? { name: template[0], imagePath: `${assets}/${template[1]}` }
-          : undefined,
+        template ? { name: template[0] } : undefined,
+        barangayInformation,
+        processedBy,
+        processedDate,
       )
       await onProcessed()
       setMessage("Document exported. Request status is now Ready to go.")
@@ -3292,39 +4602,47 @@ function RequestPreview({
             {message}
           </p>
         )}
-        <article className="request-document-sheet">
-          <header className="printed-form-header">
-            <AdminBrand />
-            <span>{request.id}</span>
-          </header>
-          <span className="request-document-eyebrow">DOCUMENT REQUEST</span>
-          <h1>Requested: {request.document}</h1>
-          <dl className="request-preview-details">
-            <div>
-              <dt>Resident</dt>
-              <dd>{request.resident}</dd>
-            </div>
-            <div>
-              <dt>Request date</dt>
-              <dd>{request.submitted}</dd>
-            </div>
-            <div>
-              <dt>Copies requested</dt>
-              <dd>{request.copies}</dd>
-            </div>
-            {request.details?.map(([label, value]) => (
-              <div key={label}>
-                <dt>{formatRequestFieldName(label)}</dt>
-                <dd>{value || "—"}</dd>
+        <article
+          className={`request-document-sheet${template ? " request-document-sheet--has-template" : ""}`}
+        >
+          <section className="request-receipt-page">
+            <header className="printed-form-header">
+              <AdminBrand />
+              <span>{request.id}</span>
+            </header>
+            <span className="request-document-eyebrow">DOCUMENT REQUEST</span>
+            <h1>Requested: {request.document}</h1>
+            <dl className="request-preview-details">
+              <div>
+                <dt>Resident</dt>
+                <dd>{request.resident}</dd>
               </div>
-            ))}
-          </dl>
+              <div>
+                <dt>Request date</dt>
+                <dd>{request.submitted}</dd>
+              </div>
+              <div>
+                <dt>Copies requested</dt>
+                <dd>{request.copies}</dd>
+              </div>
+              {request.details?.map(([label, value]) => (
+                <div key={label}>
+                  <dt>{formatRequestFieldName(label)}</dt>
+                  <dd>{value || "—"}</dd>
+                </div>
+              ))}
+            </dl>
+            <footer className="printed-signatures request-processing-signatures">
+              <span>Processed by: {processedBy}</span>
+              <span>Date processed: {processedDate}</span>
+            </footer>
+          </section>
           {template ? (
             <section className="request-template-preview">
-              <h2>Document template</h2>
-              <img
-                src={`${assets}/${template[1]}`}
-                alt={`${template[0]} document template`}
+              <RequestDocumentArtwork
+                request={request}
+                templateName={template[0]}
+                barangayInformation={barangayInformation}
               />
             </section>
           ) : (
@@ -3333,20 +4651,228 @@ function RequestPreview({
               The exported PDF contains the request details.
             </p>
           )}
-          <footer className="printed-signatures">
-            <span>Processed by</span>
-            <span>Date processed</span>
-          </footer>
         </article>
       </section>
     </div>
   )
 }
 
+function RequestDocumentArtwork({
+  request,
+  templateName,
+  barangayInformation,
+}: {
+  request?: RequestItem
+  templateName: string
+  barangayInformation: BarangayInformation
+}) {
+  const document = getRequestDocumentModel(
+    templateName,
+    request,
+    barangayInformation,
+  )
+  const field = (id: string) =>
+    document.detailFields.find((item) => item.id === id)
+  const renderParagraph = (paragraph: string, index: number) => (
+    <p key={`${index}-${paragraph}`}>
+      {splitDocumentText(paragraph, document.fields).map((part, partIndex) =>
+        "field" in part ? (
+          <span className="generated-document-value" key={partIndex}>
+            {part.text}
+          </span>
+        ) : (
+          part.text
+        ),
+      )}
+    </p>
+  )
+
+  return (
+    <div
+      className={`request-document-artwork request-document-artwork--${document.kind}`}
+      aria-label={`${templateName}, filled with request details`}
+    >
+      <header className="generated-document-header">
+        <div className="generated-document-seal generated-document-seal--brand">
+        <img src="/assets/8b159.svg" alt="" />
+        <span>BARR.IO</span>
+        </div>
+        <div className="generated-document-authority">
+          <p>Republic of the Philippines</p>
+          <p>Province of Pangasinan</p>
+          <p>City of Urdaneta</p>
+          <strong>Barangay Kalsada</strong>
+          <span>{document.office}</span>
+        </div>
+        <div className="generated-document-seal generated-document-seal--barangay">
+          <img src="/assets/barangay-logo.jpg" alt="" />
+        </div>
+      </header>
+      <h1 className="generated-document-title">{document.title}</h1>
+      <div className="generated-document-rule" />
+
+      {document.kind === "settlement" && (
+        <section className="generated-document-settlement-fields">
+          {["complainant", "caseNumber", "respondent"].map((id) => {
+            const item = field(id)
+            return item ? (
+              <div key={item.id}>
+                <strong>{item.label}:</strong>
+                <span>{item.value || <i />}</span>
+              </div>
+            ) : null
+          })}
+        </section>
+      )}
+
+      {document.kind === "identification" && (
+        <>
+          <section className="generated-document-id-card">
+            <header>
+              <strong>REPUBLIC OF THE PHILIPPINES / BARANGAY KALSADA</strong>
+              <b>OFFICIAL BARANGAY IDENTIFICATION CARD</b>
+            </header>
+            <div className="generated-document-id-card-main">
+              <div className="generated-document-photo">2 × 2 PHOTO</div>
+              <dl>
+                {["idNumber", "resident", "address", "birthDate", "civilStatus", "bloodType"].map((id) => {
+                  const item = field(id)
+                  return item ? (
+                    <div key={item.id}>
+                      <dt>{item.label}</dt>
+                      <dd>{item.value || <i />}</dd>
+                    </div>
+                  ) : null
+                })}
+              </dl>
+            </div>
+            <footer className="generated-document-id-signature">
+              {document.signatories[0]?.signatureUrl && (
+                <img
+                  src={document.signatories[0].signatureUrl}
+                  alt=""
+                />
+              )}
+              <span />
+              <strong>{document.signatories[0]?.name || " "}</strong>
+              Punong Barangay Signature
+            </footer>
+          </section>
+          <section className="generated-document-emergency">
+            <h2>IN CASE OF EMERGENCY PLEASE NOTIFY</h2>
+            <div>{field("emergency")?.label}: {field("emergency")?.value}</div>
+            <div>Residential Address: {field("address")?.value}</div>
+            <p>This card is non-transferable and certifies that the holder is an official constituent of this Barangay.</p>
+          </section>
+        </>
+      )}
+
+      {document.kind === "guardianship" && (
+        <section className="generated-document-guardianship">
+          <p>TO WHOM IT MAY CONCERN:</p>
+          {renderParagraph(document.paragraphs[0], 0)}
+          <table>
+            <thead>
+              <tr>
+                <th>Name of Minor Child</th>
+                <th>Age / Date of Birth</th>
+                <th>Relationship</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>{field("wardName")?.value}</td>
+                <td>{field("wardBirthDate")?.value}</td>
+                <td>{field("relationship")?.value}</td>
+              </tr>
+            </tbody>
+          </table>
+          {renderParagraph(document.paragraphs[1], 1)}
+        </section>
+      )}
+
+      {document.kind === "clearance" && (
+        <div className="generated-document-clearance">
+          <aside>
+            <strong>SANGGUNIANG BARANGAY</strong>
+            {document.officials.map((official) => (
+              <div key={official.id}>
+                <b>{official.value || "HON. __________________"}</b>
+                <i>{official.label}</i>
+              </div>
+            ))}
+          </aside>
+          <section>
+            <h2>TO WHOM IT MAY CONCERN:</h2>
+            {document.paragraphs.map(renderParagraph)}
+          </section>
+        </div>
+      )}
+
+      {document.kind === "business" && (
+        <section className="generated-document-business">
+          <h2>BARANGAY CLEARANCE IS HEREBY GRANTED TO:</h2>
+          <dl>
+            {document.detailFields
+              .filter((item) => item.id !== "issueDate")
+              .map((item) => (
+                <div key={item.id}>
+                  <dt>{item.label}:</dt>
+                  <dd>{item.value}</dd>
+                </div>
+              ))}
+          </dl>
+          {document.paragraphs.map(renderParagraph)}
+        </section>
+      )}
+
+      {!["identification", "guardianship", "clearance", "business", "settlement"].includes(document.kind) && (
+        <section className="generated-document-certificate">
+          <h2>TO WHOM IT MAY CONCERN:</h2>
+          {document.paragraphs.map(renderParagraph)}
+        </section>
+      )}
+
+      {document.kind === "settlement" && (
+        <section className="generated-document-settlement-body">
+          {document.paragraphs.map(renderParagraph)}
+        </section>
+      )}
+
+      {document.kind !== "identification" && (
+        <footer className="generated-document-signatories">
+          {document.signatories.map((signatory) => (
+            <div key={signatory.id}>
+              {signatory.signatureUrl && (
+                <img src={signatory.signatureUrl} alt="" />
+              )}
+              <span />
+              <strong>{signatory.name || " "}</strong>
+              <small>{signatory.position}</small>
+            </div>
+          ))}
+        </footer>
+      )}
+      <small className="generated-document-reference">
+        Document reference: {document.reference}
+      </small>
+    </div>
+  )
+}
+
 export default function AdminPortal({
   onExit,
+  announcements,
   onAnnouncementCreated,
+  onAnnouncementUpdated,
+  onAnnouncementDeleted,
+  onAnnouncementStatusChanged,
+  barangayInformation,
+  onSaveBarangayInformation,
   onFormCreated,
+  onFormUpdated,
+  onFormStatusChanged,
+  onFormDeleted,
   onCreateStaffAccount,
   onUpdateStaffAccount,
   onDeleteStaffAccount,
@@ -3364,8 +4890,29 @@ export default function AdminPortal({
   auditEvents,
 }: {
   onExit: () => void
+  announcements: CreatedAnnouncement[]
   onAnnouncementCreated: (announcement: CreatedAnnouncement) => Promise<void>
+  onAnnouncementUpdated: (
+    announcement: CreatedAnnouncement,
+  ) => Promise<{ announcement: CreatedAnnouncement; warning?: string }>
+  onAnnouncementDeleted: (id: string) => Promise<string | undefined>
+  onAnnouncementStatusChanged: (
+    id: string,
+    status: ManagedContentStatus,
+  ) => Promise<void>
+  barangayInformation: BarangayInformation
+  onSaveBarangayInformation: (
+    information: BarangayInformation,
+  ) => Promise<BarangayInformation>
   onFormCreated: (form: CustomForm) => Promise<void>
+  onFormUpdated: (
+    form: CustomForm,
+  ) => Promise<{ form: CustomForm; warning?: string }>
+  onFormStatusChanged: (
+    id: string,
+    status: ManagedContentStatus,
+  ) => Promise<void>
+  onFormDeleted: (id: string) => Promise<string | undefined>
   onCreateStaffAccount: (
     displayName: string,
     username: string,
@@ -3396,6 +4943,9 @@ export default function AdminPortal({
   auditEvents: StaffAuditEvent[]
 }) {
   const isAdministrator = userRole === "administrator"
+  const activeStaffDisplayName =
+    roles.find((account) => account.userId === activeUserId)?.displayName ??
+    "Signed-in staff"
   const canManageRequests = permissions.includes("requests.manage")
   const canManageForms = permissions.includes("forms.manage")
   const canViewRecords =
@@ -3774,8 +5324,17 @@ export default function AdminPortal({
         )}
         {page === "creation" && (
           <AdminCreation
+            announcements={announcements}
             onAnnouncement={onAnnouncementCreated}
+            onAnnouncementUpdate={onAnnouncementUpdated}
+            onAnnouncementDelete={onAnnouncementDeleted}
+            onAnnouncementStatusChange={onAnnouncementStatusChanged}
+            barangayInformation={barangayInformation}
+            onSaveBarangayInformation={onSaveBarangayInformation}
             onForm={createForm}
+            onFormUpdate={onFormUpdated}
+            onFormStatusChange={onFormStatusChanged}
+            onFormDelete={onFormDeleted}
             forms={forms}
             roles={roles}
             onCreateStaffAccount={onCreateStaffAccount}
@@ -3815,6 +5374,7 @@ export default function AdminPortal({
         <PrintPreview
           response={previewResponse}
           template={previewTemplate}
+          barangayInformation={barangayInformation}
           onClose={() => {
             setPreviewResponse(null)
             setPreviewTemplate(null)
@@ -3824,6 +5384,8 @@ export default function AdminPortal({
       {previewRequest && (
         <RequestPreview
           request={previewRequest}
+          barangayInformation={barangayInformation}
+          processedBy={activeStaffDisplayName}
           onClose={() => setPreviewRequest(null)}
           onProcessed={() => markRequestReady(previewRequest)}
         />

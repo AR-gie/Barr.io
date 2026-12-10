@@ -3,11 +3,14 @@ import type { Json } from "./database.types"
 import { residentFormKinds } from "./models"
 
 import type {
+  BarangayInformation,
+  BarangayOfficial,
   CreatedAnnouncement,
   AttachmentLink,
   CustomForm,
   CustomQuestion,
   FormTableInstance,
+  ManagedContentStatus,
   ResidentRequest,
   ResidentResponse,
   RequestStatus,
@@ -24,6 +27,8 @@ import { requireSupabase } from "./supabase"
 export type AdminData = {
   announcements: CreatedAnnouncement[]
 
+  barangayInformation: BarangayInformation
+
   forms: CustomForm[]
 
   requests: ResidentRequest[]
@@ -39,8 +44,77 @@ export type AdminData = {
   auditEvents: StaffAuditEvent[]
 }
 
+type PersistedCustomForm = {
+  id: string
+  title: string
+  description: string
+  questions: Json
+  status: ManagedContentStatus
+}
+
 function throwIfError(error: { message: string } | null) {
   if (error) throw new Error(error.message)
+}
+
+function mapBarangayInformation(row: {
+  about_text: string
+  officials: Json
+}): BarangayInformation {
+  if (!Array.isArray(row.officials)) {
+    throw new Error("The saved barangay officials data has an invalid format.")
+  }
+
+  const officials = row.officials.map((value): BarangayOfficial => {
+    if (
+      value === null ||
+      typeof value !== "object" ||
+      Array.isArray(value) ||
+      typeof value.id !== "string" ||
+      typeof value.name !== "string" ||
+      typeof value.position !== "string" ||
+      typeof value.bio !== "string" ||
+      (value.photoUrl !== undefined && typeof value.photoUrl !== "string") ||
+      (value.photoPath !== undefined && typeof value.photoPath !== "string") ||
+      (value.signatureUrl !== undefined &&
+        typeof value.signatureUrl !== "string") ||
+      (value.signaturePath !== undefined &&
+        typeof value.signaturePath !== "string") ||
+      (value.isConciliator !== undefined &&
+        typeof value.isConciliator !== "boolean") ||
+      (value.isChairman !== undefined && typeof value.isChairman !== "boolean")
+    ) {
+      throw new Error(
+        "The saved barangay officials data has an invalid profile.",
+      )
+    }
+
+    const photoPath = value.photoPath
+    const signaturePath = value.signaturePath
+    return {
+      id: value.id,
+      name: value.name,
+      position: value.position,
+      bio: value.bio,
+      photoPath,
+      photoUrl:
+        typeof photoPath === "string"
+          ? requireSupabase().storage.from("announcements").getPublicUrl(
+              photoPath,
+            ).data.publicUrl
+          : value.photoUrl,
+      signaturePath,
+      signatureUrl:
+        typeof signaturePath === "string"
+          ? requireSupabase().storage.from("announcements").getPublicUrl(
+              signaturePath,
+            ).data.publicUrl
+          : value.signatureUrl,
+      isConciliator: value.isConciliator === true,
+      isChairman: value.isChairman === true,
+    }
+  })
+
+  return { aboutText: row.about_text, officials }
 }
 
 function isStaffPermission(value: string): value is StaffPermission {
@@ -160,6 +234,7 @@ function parseQuestions(value: Json): CustomQuestion[] {
     throw new Error("A saved custom form has an invalid questions payload.")
   }
 
+  const client = requireSupabase()
   return value.map((item) => {
     if (
       item === null ||
@@ -176,6 +251,11 @@ function parseQuestions(value: Json): CustomQuestion[] {
     ) {
       throw new Error("A saved custom form contains an invalid question.")
     }
+    if (item.image_path !== undefined && typeof item.image_path !== "string") {
+      throw new Error("A saved custom form contains an invalid question image.")
+    }
+
+    const imagePath = item.image_path as string | undefined
 
     return {
       id: item.id,
@@ -187,6 +267,13 @@ function parseQuestions(value: Json): CustomQuestion[] {
       options: item.options,
 
       required: item.required,
+
+      imagePath,
+
+      imageUrl: imagePath
+        ? client.storage.from("form-question-images").getPublicUrl(imagePath).data
+            .publicUrl
+        : undefined,
     }
   })
 }
@@ -227,6 +314,8 @@ function mapAnnouncement(row: {
 
   image_path: string | null
 
+  status: ManagedContentStatus
+
   published_at: string
 }): CreatedAnnouncement {
   const client = requireSupabase()
@@ -254,6 +343,8 @@ function mapAnnouncement(row: {
       ? client.storage.from("announcements").getPublicUrl(row.image_path).data
           .publicUrl
       : undefined,
+
+    status: row.status,
   }
 }
 
@@ -654,13 +745,14 @@ export async function loadResidentContent() {
     client
       .from("announcements")
       .select(
-        "id, tag, title, body, linked_form_id, linked_form_kind, external_url, image_path, published_at",
+        "id, tag, title, body, linked_form_id, linked_form_kind, external_url, image_path, status, published_at",
       )
+      .neq("status", "trash")
       .order("published_at", { ascending: false }),
     client
       .from("custom_forms")
       .select("id, title, description, questions, status")
-      .eq("status", "active")
+      .in("status", ["active", "disabled"])
       .order("created_at", { ascending: false }),
   ])
   throwIfError(announcements.error)
@@ -674,6 +766,181 @@ export async function loadResidentContent() {
     ).map(mapAnnouncement),
     forms: requireData(forms.data, null, "Could not load forms.").map(mapForm),
   }
+}
+
+export async function loadBarangayInformation() {
+  const { data, error } = await requireSupabase()
+    .from("barangay_page_content")
+    .select("about_text, officials")
+    .eq("id", true)
+    .single()
+
+  throwIfError(error)
+  return mapBarangayInformation(
+    requireData(data, null, "Could not load barangay information."),
+  )
+}
+
+export async function loadPublicBarangayAnnouncements() {
+  const { data, error } = await requireSupabase()
+    .from("announcements")
+    .select(
+      "id, tag, title, body, linked_form_id, linked_form_kind, external_url, image_path, status, published_at",
+    )
+    .neq("status", "trash")
+    .order("published_at", { ascending: false })
+
+  throwIfError(error)
+  return requireData(
+    data,
+    null,
+    "Could not load barangay page announcements.",
+  ).map(mapAnnouncement)
+}
+
+export async function saveBarangayInformation(
+  information: BarangayInformation,
+  userId: string,
+) {
+  const client = requireSupabase()
+  const { data: currentData, error: currentError } = await client
+    .from("barangay_page_content")
+    .select("about_text, officials")
+    .eq("id", true)
+    .single()
+
+  throwIfError(currentError)
+  const currentInformation = mapBarangayInformation(
+    requireData(currentData, null, "Could not load current barangay content."),
+  )
+  const uploadedPaths: string[] = []
+  let savedData: NonNullable<typeof currentData>
+
+  try {
+    const officials: BarangayOfficial[] = []
+    for (const official of information.officials) {
+      let savedOfficial: BarangayOfficial = {
+        ...official,
+        photoFile: undefined,
+        signatureFile: undefined,
+      }
+
+      if (official.photoFile) {
+        validatePublicImage(official.photoFile, "Official photos")
+        const photoPath = `${userId}/officials/${official.id}-${crypto.randomUUID()}-${safeFileName(official.photoFile.name)}`
+        const { error } = await client.storage
+          .from("announcements")
+          .upload(photoPath, official.photoFile, {
+            contentType: official.photoFile.type,
+            upsert: false,
+          })
+        throwIfError(error)
+        uploadedPaths.push(photoPath)
+        savedOfficial = {
+          ...savedOfficial,
+          photoPath,
+          photoUrl: client.storage.from("announcements").getPublicUrl(photoPath)
+            .data.publicUrl,
+        }
+      }
+
+      if (official.signatureFile) {
+        validatePublicImage(official.signatureFile, "Official signatures")
+        const signaturePath = `${userId}/officials/${official.id}-signature-${crypto.randomUUID()}-${safeFileName(official.signatureFile.name)}`
+        const { error } = await client.storage
+          .from("announcements")
+          .upload(signaturePath, official.signatureFile, {
+            contentType: official.signatureFile.type,
+            upsert: false,
+          })
+        throwIfError(error)
+        uploadedPaths.push(signaturePath)
+        savedOfficial = {
+          ...savedOfficial,
+          signaturePath,
+          signatureUrl: client.storage
+            .from("announcements")
+            .getPublicUrl(signaturePath).data.publicUrl,
+        }
+      }
+
+      officials.push(savedOfficial)
+    }
+
+    const persistedOfficials = officials.map((official) => ({
+      id: official.id,
+      name: official.name,
+      position: official.position,
+      bio: official.bio,
+      ...(official.isConciliator ? { isConciliator: true } : {}),
+      ...(official.isChairman ? { isChairman: true } : {}),
+      ...(official.photoPath
+        ? { photoPath: official.photoPath }
+        : official.photoUrl
+          ? { photoUrl: official.photoUrl }
+          : {}),
+      ...(official.signaturePath
+        ? { signaturePath: official.signaturePath }
+        : official.signatureUrl
+          ? { signatureUrl: official.signatureUrl }
+          : {}),
+    }))
+    const { data, error } = await client
+      .from("barangay_page_content")
+      .update({
+        about_text: information.aboutText,
+        officials: persistedOfficials,
+      })
+      .eq("id", true)
+      .select("about_text, officials")
+      .single()
+
+    throwIfError(error)
+    savedData = requireData(data, null, "Could not save barangay information.")
+  } catch (error) {
+    if (uploadedPaths.length > 0) {
+      const { error: cleanupError } = await client.storage
+        .from("announcements")
+        .remove(uploadedPaths)
+      if (cleanupError) {
+        throw new Error(
+          `Could not save barangay information (${error instanceof Error ? error.message : "unknown error"}); uploaded photos could not be removed (${cleanupError.message}).`,
+        )
+      }
+    }
+    throw error
+  }
+
+  const savedInformation = mapBarangayInformation(savedData)
+  const savedPaths = new Set(
+    savedInformation.officials.flatMap((official) => [
+      ...(official.photoPath ? [official.photoPath] : []),
+      ...(official.signaturePath ? [official.signaturePath] : []),
+    ]),
+  )
+  const removedPaths = currentInformation.officials.flatMap((official) =>
+    [
+      ...(official.photoPath && !savedPaths.has(official.photoPath)
+        ? [official.photoPath]
+        : []),
+      ...(official.signaturePath && !savedPaths.has(official.signaturePath)
+        ? [official.signaturePath]
+        : []),
+    ],
+  )
+
+  if (removedPaths.length > 0) {
+    const { error } = await client.storage
+      .from("announcements")
+      .remove(removedPaths)
+    if (error) {
+      throw new Error(
+        `Barangay information was saved, but old profile photos could not be removed (${error.message}).`,
+      )
+    }
+  }
+
+  return savedInformation
 }
 
 export async function loadResidentData(userId: string) {
@@ -724,13 +991,15 @@ export async function loadAdminData(): Promise<AdminData> {
     auditEvents,
 
     tables,
+
+    barangayInformation,
   ] = await Promise.all([
     client
 
       .from("announcements")
 
       .select(
-        "id, tag, title, body, linked_form_id, linked_form_kind, external_url, image_path, published_at",
+        "id, tag, title, body, linked_form_id, linked_form_kind, external_url, image_path, status, published_at",
       )
 
       .order("published_at", { ascending: false }),
@@ -790,7 +1059,6 @@ export async function loadAdminData(): Promise<AdminData> {
       .limit(500),
 
     client
-
       .from("submission_tables")
 
       .select(
@@ -798,6 +1066,12 @@ export async function loadAdminData(): Promise<AdminData> {
       )
 
       .order("created_at", { ascending: false }),
+
+    client
+      .from("barangay_page_content")
+      .select("about_text, officials")
+      .eq("id", true)
+      .single(),
   ])
 
   for (const result of [
@@ -816,6 +1090,8 @@ export async function loadAdminData(): Promise<AdminData> {
     tables,
 
     auditEvents,
+
+    barangayInformation,
   ]) {
     throwIfError(result.error)
   }
@@ -841,6 +1117,14 @@ export async function loadAdminData(): Promise<AdminData> {
 
       "Could not load announcements.",
     ).map(mapAnnouncement),
+
+    barangayInformation: mapBarangayInformation(
+      requireData(
+        barangayInformation.data,
+        null,
+        "Could not load barangay information.",
+      ),
+    ),
 
     forms: mappedForms,
 
@@ -890,6 +1174,15 @@ export async function loadAdminData(): Promise<AdminData> {
 
 function safeFileName(name: string) {
   return name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-120) || "upload"
+}
+
+function validatePublicImage(file: File, label: string) {
+  if (
+    file.size > 5 * 1024 * 1024 ||
+    !["image/jpeg", "image/png", "image/webp"].includes(file.type)
+  ) {
+    throw new Error(`${label} must be JPG, PNG, or WebP up to 5 MB.`)
+  }
 }
 
 export async function createSignedAttachmentLinks(
@@ -955,18 +1248,9 @@ export async function createAnnouncement(
   let imagePath: string | null = null
 
   if (announcement.imageFile) {
-    const file = announcement.imageFile
+    validatePublicImage(announcement.imageFile, "Announcement images")
 
-    if (
-      file.size > 5 * 1024 * 1024 ||
-      !["image/jpeg", "image/png", "image/webp"].includes(file.type)
-    ) {
-      throw new Error(
-        "Announcement images must be JPG, PNG, or WebP up to 5 MB.",
-      )
-    }
-
-    imagePath = `${userId}/${crypto.randomUUID()}-${safeFileName(file.name)}`
+    imagePath = `${userId}/${crypto.randomUUID()}-${safeFileName(announcement.imageFile.name)}`
 
     const { error } = await client.storage
 
@@ -1004,7 +1288,7 @@ export async function createAnnouncement(
     })
 
     .select(
-      "id, tag, title, body, linked_form_id, linked_form_kind, external_url, image_path, published_at",
+      "id, tag, title, body, linked_form_id, linked_form_kind, external_url, image_path, status, published_at",
     )
 
     .single()
@@ -1030,40 +1314,363 @@ export async function createAnnouncement(
   return mapAnnouncement(data)
 }
 
-export async function createCustomForm(form: CustomForm, userId: string) {
-  const { data, error } = await requireSupabase()
+export async function updateAnnouncement(
+  announcement: CreatedAnnouncement,
+  userId: string,
+): Promise<{ announcement: CreatedAnnouncement; warning?: string }> {
+  if (!announcement.id) {
+    throw new Error("Choose an announcement to edit.")
+  }
 
-    .from("custom_forms")
+  const client = requireSupabase()
+  const { data: current, error: currentError } = await client
+    .from("announcements")
+    .select("image_path")
+    .eq("id", announcement.id)
+    .single()
+  throwIfError(currentError)
+  const currentAnnouncement = requireData(
+    current,
+    null,
+    "Could not load the announcement to edit.",
+  )
 
-    .insert({
-      title: form.title,
+  const oldImagePath = currentAnnouncement.image_path
+  let newImagePath = announcement.removeImage ? null : oldImagePath
+  let uploadedPath: string | null = null
 
-      description: form.description,
+  if (announcement.imageFile) {
+    validatePublicImage(announcement.imageFile, "Announcement images")
+    uploadedPath = `${userId}/${crypto.randomUUID()}-${safeFileName(announcement.imageFile.name)}`
+    const { error } = await client.storage
+      .from("announcements")
+      .upload(uploadedPath, announcement.imageFile, {
+        contentType: announcement.imageFile.type,
+        upsert: false,
+      })
+    throwIfError(error)
+    newImagePath = uploadedPath
+  }
 
-      questions: form.questions.map((question) => ({
-        id: question.id,
-
-        label: question.label,
-
-        type: question.type,
-
-        options: question.options,
-
-        required: question.required,
-      })),
-
-      created_by: userId,
+  const { data, error } = await client
+    .from("announcements")
+    .update({
+      tag: announcement.tag,
+      title: announcement.title,
+      body: announcement.body,
+      linked_form_id: announcement.linkedFormId ?? null,
+      linked_form_kind: announcement.linkedFormKind ?? null,
+      external_url: announcement.externalUrl ?? null,
+      image_path: newImagePath,
     })
-
-    .select("id, title, description, questions, status")
-
+    .eq("id", announcement.id)
+    .neq("status", "trash")
+    .select(
+      "id, tag, title, body, linked_form_id, linked_form_kind, external_url, image_path, status, published_at",
+    )
     .single()
 
-  throwIfError(error)
+  if (error) {
+    if (uploadedPath) {
+      const { error: cleanupError } = await client.storage
+        .from("announcements")
+        .remove([uploadedPath])
+      if (cleanupError) {
+        throw new Error(
+          `Could not update the announcement (${error.message}); its uploaded image could not be removed (${cleanupError.message}).`,
+        )
+      }
+    }
+    throw new Error(error.message)
+  }
 
+  let warning: string | undefined
+  if (oldImagePath && oldImagePath !== newImagePath) {
+    const { error: cleanupError } = await client.storage
+      .from("announcements")
+      .remove([oldImagePath])
+    if (cleanupError) {
+      warning = `Announcement was updated, but its previous image could not be removed (${cleanupError.message}).`
+    }
+  }
+
+  return { announcement: mapAnnouncement(data), warning }
+}
+
+export async function deleteAnnouncement(id: string): Promise<string | undefined> {
+  const client = requireSupabase()
+  const { data, error } = await client
+    .from("announcements")
+    .delete()
+    .eq("id", id)
+    .eq("status", "trash")
+    .select("image_path")
+    .maybeSingle()
+  throwIfError(error)
+  if (!data) {
+    throw new Error("Only announcements in Trash can be deleted.")
+  }
+
+  if (data.image_path) {
+    const { error: cleanupError } = await client.storage
+      .from("announcements")
+      .remove([data.image_path])
+    if (cleanupError) {
+      return `Announcement was deleted, but its image could not be deleted (${cleanupError.message}).`
+    }
+  }
+}
+
+export async function updateAnnouncementStatus(
+  id: string,
+  status: ManagedContentStatus,
+) {
+  const { data, error } = await requireSupabase()
+    .from("announcements")
+    .update({ status })
+    .eq("id", id)
+    .neq("status", "trash")
+    .select("id")
+    .single()
+  throwIfError(error)
+  if (!data) {
+    throw new Error("The announcement was not updated.")
+  }
+}
+
+async function prepareCustomFormQuestions(
+  questions: CustomQuestion[],
+  userId: string,
+) {
+  const client = requireSupabase()
+  const uploadedPaths: string[] = []
+  for (const question of questions) {
+    if (question.imageFile) {
+      validatePublicImage(question.imageFile, "Question images")
+    }
+  }
+
+  try {
+    const persistedQuestions = []
+    for (const question of questions) {
+      let imagePath = question.imagePath
+      if (question.imageFile) {
+        imagePath = `${userId}/${crypto.randomUUID()}-${safeFileName(question.imageFile.name)}`
+        const { error: uploadError } = await client.storage
+          .from("form-question-images")
+          .upload(imagePath, question.imageFile, {
+            cacheControl: "3600",
+            contentType: question.imageFile.type,
+            upsert: false,
+          })
+        throwIfError(uploadError)
+        uploadedPaths.push(imagePath)
+      }
+
+      persistedQuestions.push({
+        id: question.id,
+        label: question.label,
+        type: question.type,
+        options: question.options,
+        required: question.required,
+        ...(imagePath ? { image_path: imagePath } : {}),
+      })
+    }
+    return { questions: persistedQuestions, uploadedPaths }
+  } catch (error) {
+    if (uploadedPaths.length > 0) {
+      const { error: cleanupError } = await client.storage
+        .from("form-question-images")
+        .remove(uploadedPaths)
+      if (cleanupError) {
+        throw new Error(
+          `${error instanceof Error ? error.message : "Could not prepare question images."} Uploaded question images could not be cleaned up: ${cleanupError.message}`,
+        )
+      }
+    }
+    throw error
+  }
+}
+
+async function cleanUpFormQuestionImages(paths: string[]) {
+  if (paths.length === 0) return undefined
+  const { error } = await requireSupabase()
+    .storage.from("form-question-images")
+    .remove(paths)
+  return error
+}
+
+export async function createCustomForm(form: CustomForm, userId: string) {
+  const client = requireSupabase()
+  const prepared = await prepareCustomFormQuestions(form.questions, userId)
+  let savedData: PersistedCustomForm | null = null
+
+  try {
+    const { data, error } = await client
+      .from("custom_forms")
+      .insert({
+        title: form.title,
+        description: form.description,
+        questions: prepared.questions,
+        created_by: userId,
+      })
+      .select("id, title, description, questions, status")
+      .single()
+
+    throwIfError(error)
+    if (!data) {
+      throw new Error("Supabase did not return the created form.")
+    }
+    savedData = data
+  } catch (error) {
+    const cleanupError = await cleanUpFormQuestionImages(
+      prepared.uploadedPaths,
+    )
+    if (cleanupError) {
+      throw new Error(
+        `${error instanceof Error ? error.message : "Could not publish form."} Uploaded question images could not be cleaned up: ${cleanupError.message}`,
+      )
+    }
+    throw error
+  }
   return mapForm(
-    requireData(data, null, "Supabase did not return the created form."),
+    requireData(savedData, null, "Supabase did not return the created form."),
   )
+}
+
+export async function updateCustomForm(
+  form: CustomForm,
+  userId: string,
+): Promise<{ form: CustomForm; warning?: string }> {
+  const id = String(form.id)
+  const client = requireSupabase()
+  const { data: current, error: currentError } = await client
+    .from("custom_forms")
+    .select("questions, status")
+    .eq("id", id)
+    .single()
+  throwIfError(currentError)
+  const currentForm = requireData(
+    current,
+    null,
+    "Could not load the form to edit.",
+  )
+  if (currentForm.status === "trash") {
+    throw new Error("Forms in Trash cannot be edited.")
+  }
+
+  const oldImagePaths = parseQuestions(currentForm.questions)
+    .map((question) => question.imagePath)
+    .filter((path): path is string => Boolean(path))
+  const oldImagePathSet = new Set(oldImagePaths)
+  for (const question of form.questions) {
+    if (
+      question.imagePath &&
+      !oldImagePathSet.has(question.imagePath) &&
+      !question.imageFile
+    ) {
+      throw new Error("A question image does not belong to this form.")
+    }
+  }
+
+  const prepared = await prepareCustomFormQuestions(form.questions, userId)
+  let savedData: PersistedCustomForm | null = null
+  try {
+    const { data, error } = await client
+      .from("custom_forms")
+      .update({
+        title: form.title,
+        description: form.description,
+        questions: prepared.questions,
+      })
+      .eq("id", id)
+      .neq("status", "trash")
+      .select("id, title, description, questions, status")
+      .single()
+
+    throwIfError(error)
+    savedData = requireData(
+      data,
+      null,
+      "Supabase did not return the updated form.",
+    )
+  } catch (error) {
+    const cleanupError = await cleanUpFormQuestionImages(
+      prepared.uploadedPaths,
+    )
+    if (cleanupError) {
+      throw new Error(
+        `${error instanceof Error ? error.message : "Could not update form."} Uploaded question images could not be cleaned up: ${cleanupError.message}`,
+      )
+    }
+    throw error
+  }
+
+  const savedForm = mapForm(
+    requireData(savedData, null, "Supabase did not return the updated form."),
+  )
+  const nextImagePaths = new Set(
+    savedForm.questions
+      .map((question) => question.imagePath)
+      .filter((path): path is string => Boolean(path)),
+  )
+  const removedPaths = oldImagePaths.filter((path) => !nextImagePaths.has(path))
+  const cleanupError = await cleanUpFormQuestionImages(removedPaths)
+  const warning = cleanupError
+    ? `Form was updated, but removed question images could not be deleted (${cleanupError.message}).`
+    : undefined
+  return { form: savedForm, warning }
+}
+
+export async function updateCustomFormStatus(
+  id: string,
+  status: ManagedContentStatus,
+) {
+  const { data, error } = await requireSupabase()
+    .from("custom_forms")
+    .update({ status })
+    .eq("id", id)
+    .neq("status", "trash")
+    .select("id")
+    .single()
+  throwIfError(error)
+  if (!data) {
+    throw new Error("The form was not updated.")
+  }
+}
+
+export async function deleteCustomForm(id: string): Promise<string | undefined> {
+  const client = requireSupabase()
+  const { data: current, error: currentError } = await client
+    .from("custom_forms")
+    .select("questions")
+    .eq("id", id)
+    .eq("status", "trash")
+    .maybeSingle()
+  throwIfError(currentError)
+  if (!current) {
+    throw new Error("Only forms in Trash can be deleted.")
+  }
+  const imagePaths = parseQuestions(current.questions)
+    .map((question) => question.imagePath)
+    .filter((path): path is string => Boolean(path))
+
+  const { data, error } = await client
+    .from("custom_forms")
+    .delete()
+    .eq("id", id)
+    .eq("status", "trash")
+    .select("id")
+    .maybeSingle()
+  throwIfError(error)
+  if (!data) {
+    throw new Error("Only forms in Trash can be deleted.")
+  }
+
+  const cleanupError = await cleanUpFormQuestionImages(imagePaths)
+  if (cleanupError) {
+    return `Form was deleted, but its question images could not be deleted (${cleanupError.message}).`
+  }
 }
 
 export async function createResidentRequest(
@@ -1251,28 +1858,6 @@ export async function updateRequestStatus(
   throwIfError(error)
 
   if (!data) throw new Error(`Request ${referenceCode} was not updated.`)
-}
-
-export async function updateCustomFormStatus(
-  id: string,
-
-  status: "active" | "disabled" | "trash",
-) {
-  const { data, error } = await requireSupabase()
-
-    .from("custom_forms")
-
-    .update({ status })
-
-    .eq("id", id)
-
-    .select("id")
-
-    .single()
-
-  throwIfError(error)
-
-  if (!data) throw new Error("The custom form was not updated.")
 }
 
 export async function updateSubmissionTable(

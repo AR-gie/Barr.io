@@ -175,8 +175,235 @@ button {
 }
 
 .login-page {
+  position: relative;
   min-height: 100dvh;
   background: #00a896;
+}
+
+.barangay-information-entry {
+  position: fixed;
+  z-index: 40;
+  top: 0;
+  left: 50vw;
+  display: block;
+  width: 210px;
+  min-height: 46px;
+  transform: translateX(-50%);
+  padding: 10px 22px;
+  border: 0;
+  border-radius: 0 0 16px 16px;
+  color: #fff;
+  background: rgb(0 105 92 / 82%);
+  box-shadow: 0 6px 18px rgb(0 35 30 / 24%);
+  backdrop-filter: blur(6px);
+  font-size: 15px;
+  text-shadow: 0 1px 3px rgb(0 35 30 / 40%);
+  text-align: center;
+  white-space: nowrap;
+}
+
+.barangay-information-entry:disabled {
+  cursor: default;
+  opacity: 1;
+}
+
+.barangay-information-entry:active:not(:disabled) {
+  transform: translateX(-50%);
+}
+
+.barangay-information-entry:focus-visible {
+  outline: 3px solid #fff;
+  outline-offset: 3px;
+}
+
+.barangay-information-page {
+  width: min(calc(100% - 32px), 1080px);
+  margin: 18px auto 0;
+  padding: clamp(22px, 5vw, 48px);
+  border: 1px solid rgb(0 105 92 / 12%);
+  border-radius: 24px;
+  color: #18332e;
+  background: #fff;
+  box-shadow: 0 18px 48px rgb(0 72 62 / 16%);
+  animation: barangay-information-drop 620ms cubic-bezier(0.2, 0.8, 0.2, 1)
+    both;
+}
+
+.login-page--information-open .barangay-information-page {
+  margin-top: 66px;
+}
+
+.barangay-information-heading {
+  margin-bottom: 28px;
+  text-align: center;
+}
+
+.barangay-information-heading > span {
+  color: #008f80;
+  font-family: "Inter:Semi Bold", sans-serif;
+  font-size: 10px;
+  letter-spacing: 0.14em;
+}
+
+.barangay-information-heading h1 {
+  margin: 7px 0;
+  font-size: clamp(27px, 6vw, 42px);
+  font-weight: 400;
+}
+
+.barangay-information-heading p,
+.barangay-information-section p {
+  color: #64706e;
+  font-family: "Inter:Regular", sans-serif;
+  line-height: 1.6;
+}
+
+.barangay-information-heading p {
+  margin: 0;
+  font-size: 13px;
+}
+
+.barangay-information-sections {
+  display: grid;
+  gap: 18px;
+}
+
+.barangay-information-section {
+  padding: clamp(17px, 3vw, 26px);
+  border: 1px solid rgb(0 168 150 / 17%);
+  border-radius: 17px;
+  background: #f7fbfa;
+}
+
+.barangay-information-section h2 {
+  margin: 0 0 16px;
+  color: #143b34;
+  font-size: 22px;
+  font-weight: 400;
+}
+
+.barangay-officials-grid {
+  display: grid;
+  gap: 12px;
+}
+
+.barangay-official-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  min-width: 0;
+  padding: 15px;
+  border: 1px solid rgb(0 168 150 / 12%);
+  border-radius: 13px;
+  background: #fff;
+}
+
+.barangay-official-card > img,
+.barangay-official-avatar {
+  display: grid;
+  width: 58px;
+  height: 58px;
+  flex: 0 0 58px;
+  place-items: center;
+  border-radius: 50%;
+  color: #fff;
+  background: #008f80;
+  font-family: "Inter:Semi Bold", sans-serif;
+  font-size: 20px;
+  object-fit: cover;
+}
+
+.barangay-official-card h3 {
+  margin: 2px 0 4px;
+  color: #18332e;
+  font-size: 17px;
+  font-weight: 400;
+}
+
+.barangay-official-card p {
+  margin: 0;
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+.barangay-official-card .barangay-official-position {
+  margin-bottom: 7px;
+  color: #008f80;
+  font-family: "Inter:Semi Bold", sans-serif;
+  font-size: 11px;
+}
+
+.barangay-page-announcements {
+  margin-top: 4px;
+}
+
+.barangay-page-announcements .announcement-card h3 {
+  margin: 7px 0;
+  font-family: "Inter:Bold", sans-serif;
+  font-size: 16px;
+}
+
+.barangay-announcement-form-note {
+  margin-top: 10px !important;
+  font-size: 11px !important;
+}
+
+.barangay-information-empty,
+.barangay-information-state {
+  margin: 0;
+  padding: 18px;
+  border-radius: 12px;
+  color: #64706e;
+  background: #fff;
+  font-family: "Inter:Regular", sans-serif;
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.barangay-about-copy {
+  color: #52615e;
+  font-family: "Inter:Regular", sans-serif;
+  font-size: 14px;
+  line-height: 1.8;
+  white-space: pre-wrap;
+}
+
+.login-scene > .hall-photo,
+.login-scene > .login-panel {
+  transition:
+    transform 650ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 540ms ease;
+}
+
+.login-page--information-cascading .login-scene > .hall-photo {
+  transform: translateY(36px);
+  opacity: 0;
+  transition-delay: 0ms;
+}
+
+.login-page--information-cascading .login-scene > .login-panel {
+  transform: translateY(88px);
+  opacity: 0;
+  transition-delay: 130ms;
+}
+
+.login-page--information-closing .barangay-information-page {
+  animation: barangay-information-close 650ms
+    cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.login-page--login-returning .login-scene > .hall-photo {
+  animation: login-return-photo 540ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.login-page--login-returning .login-scene > .login-panel {
+  animation: login-return-panel 620ms cubic-bezier(0.2, 0.8, 0.2, 1) 120ms
+    both;
+}
+
+.login-scene--hidden {
+  display: none;
 }
 
 .hall-photo {
@@ -1056,6 +1283,15 @@ button {
   background: #575757;
 }
 
+.announcement-card > div .announcement-status-badge {
+  color: #fff;
+  background: #8a6413;
+}
+
+.announcement-card--disabled {
+  opacity: 0.88;
+}
+
 .announcement-form-link {
   display: inline-block;
   margin-top: 12px;
@@ -1068,6 +1304,16 @@ button {
   font-weight: 600;
   cursor: pointer;
   text-decoration: none;
+}
+
+.announcement-form-link--disabled {
+  cursor: not-allowed;
+  opacity: 0.58;
+}
+
+.announcement-form-link:disabled {
+  cursor: not-allowed;
+  opacity: 0.58;
 }
 
 .app--dark .announcement-form-link {
@@ -1379,6 +1625,11 @@ button {
   white-space: pre-line;
 }
 
+.form-option--disabled > button {
+  cursor: not-allowed;
+  opacity: 0.58;
+}
+
 .form-option > button span {
   font-size: 22px;
 }
@@ -1657,6 +1908,59 @@ button {
   opacity: 0.6;
   font-family: "Inter:Regular", sans-serif;
   font-size: 11px;
+}
+
+.service-form-grid .custom-form-question {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.custom-form-question legend {
+  padding: 0;
+  font-family: "Inter:Semi Bold", sans-serif;
+  font-size: 14px;
+}
+
+.custom-form-question-image {
+  width: auto;
+  max-width: min(100%, 560px);
+  max-height: 360px;
+  border-radius: 10px;
+  object-fit: contain;
+  object-position: left;
+}
+
+.custom-form-options {
+  display: grid;
+  gap: 8px;
+}
+
+.service-form-grid .custom-form-option {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 13px;
+  border: 1px solid rgb(0 168 150 / 24%);
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.service-form-grid .custom-form-option input[type="radio"] {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  margin: 0;
+  accent-color: #00a896;
+}
+
+.custom-form-option span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .consent-field {
@@ -2917,7 +3221,7 @@ button {
       url("/assets/a2c49.png");
   }
 
-  .login-page:not(.help-page) > .hall-photo {
+  .login-page:not(.help-page) .hall-photo {
     background-image: url("/assets/a2c49.png");
   }
 
@@ -2931,6 +3235,29 @@ button {
     color: #fff;
     background: linear-gradient(145deg, #008f80, #00695c);
     box-shadow: 0 22px 55px rgb(0 72 62 / 22%);
+  }
+
+  .barangay-information-entry {
+    min-height: 50px;
+    border-radius: 0 0 16px 16px;
+    font-size: 16px;
+  }
+
+  .barangay-information-page {
+    margin-top: 20px;
+  }
+
+  .login-page--information-open .barangay-information-page {
+    margin-top: 70px;
+  }
+
+  .barangay-information-sections {
+    grid-template-columns: minmax(0, 1.4fr) minmax(250px, 0.8fr);
+    align-items: start;
+  }
+
+  .barangay-officials-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .login-quick-actions {
@@ -3347,6 +3674,50 @@ button {
   object-fit: contain;
 }
 
+@keyframes barangay-information-drop {
+  from {
+    opacity: 0;
+    transform: translateY(-42px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes barangay-information-close {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(54px);
+  }
+}
+
+@keyframes login-return-photo {
+  from {
+    opacity: 0;
+    transform: translateY(-42px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes login-return-panel {
+  from {
+    opacity: 0;
+    transform: translateY(-86px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 @keyframes loading-coin-intro {
   from {
     transform: translateY(105vh) scale(0.72);
@@ -3427,6 +3798,18 @@ button {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .barangay-information-page,
+  .login-page--information-closing .barangay-information-page,
+  .login-page--information-cascading .login-scene > .hall-photo,
+  .login-page--information-cascading .login-scene > .login-panel,
+  .login-page--login-returning .login-scene > .hall-photo,
+  .login-page--login-returning .login-scene > .login-panel {
+    animation: none;
+    transform: none;
+    opacity: 1;
+    transition: none;
+  }
+
   .loading-coin__coin {
     animation: none;
   }

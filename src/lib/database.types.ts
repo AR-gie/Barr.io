@@ -77,9 +77,21 @@ type AnnouncementRow = {
 
   image_path: string | null
 
+  status: "active" | "disabled" | "trash"
+
   published_at: string
 
   created_by: string
+}
+
+type BarangayPageContentRow = {
+  id: boolean
+
+  about_text: string
+
+  officials: Json
+
+  updated_at: string
 }
 
 type CustomFormRow = {
@@ -195,7 +207,9 @@ export type Database = {
 
       resident_sessions: Table<ResidentSessionRow, Pick<ResidentSessionRow, "name" | "contact" | "residency"> & Partial<Pick<ResidentSessionRow, "id" | "auth_user_id" | "visitor_token_hash" | "started_at" | "ended_at">>, Partial<Pick<ResidentSessionRow, "auth_user_id" | "name" | "contact" | "residency" | "visitor_token_hash" | "started_at" | "ended_at">>>
 
-      announcements: Table<AnnouncementRow, Pick<AnnouncementRow, "tag" | "title" | "body" | "created_by"> & Partial<Pick<AnnouncementRow, "id" | "linked_form_id" | "linked_form_kind" | "external_url" | "image_path" | "published_at">>, Partial<Pick<AnnouncementRow, "tag" | "title" | "body" | "linked_form_id" | "linked_form_kind" | "external_url" | "image_path" | "published_at">>>
+      announcements: Table<AnnouncementRow, Pick<AnnouncementRow, "tag" | "title" | "body" | "created_by"> & Partial<Pick<AnnouncementRow, "id" | "linked_form_id" | "linked_form_kind" | "external_url" | "image_path" | "status" | "published_at">>, Partial<Pick<AnnouncementRow, "tag" | "title" | "body" | "linked_form_id" | "linked_form_kind" | "external_url" | "image_path" | "status" | "published_at">>>
+
+      barangay_page_content: Table<BarangayPageContentRow, Pick<BarangayPageContentRow, "id" | "about_text" | "officials">, Partial<Pick<BarangayPageContentRow, "about_text" | "officials" | "updated_at">>>
 
       custom_forms: Table<CustomFormRow, Pick<CustomFormRow, "title" | "created_by"> & Partial<Pick<CustomFormRow, "id" | "description" | "questions" | "status" | "version" | "renewed">>, Partial<Pick<CustomFormRow, "title" | "description" | "questions" | "status" | "version" | "renewed">>>
 

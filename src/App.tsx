@@ -19,26 +19,38 @@ import {
   createCustomForm,
   createFormSubmission,
   createResidentRequest,
+  deleteAnnouncement,
+  deleteCustomForm,
   deleteStaffAccount,
   endResidentSession,
   getCurrentSession,
   getUserRole,
+  loadBarangayInformation,
+  loadPublicBarangayAnnouncements,
   loadAdminData,
   loadResidentContent,
   lookupResidentRequest,
   recordStaffActivity,
+  saveBarangayInformation,
   signInAdmin,
   startResidentSession,
   updateAdminEntryPasscode,
+  updateAnnouncement,
+  updateAnnouncementStatus,
+  updateCustomForm,
+  updateCustomFormStatus,
   updateStaffAccount,
   verifyAdminEntryPasscode,
 } from "./lib/barriodb"
 import type {
+  BarangayInformation,
+  ManagedContentStatus,
   ResidentFormKind,
   ResidentRequest,
   StaffPermission,
   UserRole,
 } from "./lib/models"
+import { getMissingRequiredRequestDetailKeys } from "./lib/requestDocumentTemplate"
 import { isSupabaseConfigured, requireSupabase } from "./lib/supabase"
 
 const assets = "/assets"
@@ -743,17 +755,88 @@ function Login({
   onHelp,
   onPhonebook,
   onAdmin,
+  information,
+  announcements,
+  onLoadInformation,
 }: {
   onLogin: (profile: LoginProfile) => Promise<void>
   onHelp: () => void
   onPhonebook: () => void
   onAdmin: () => void
+  information: BarangayInformation | null
+  announcements: CreatedAnnouncement[]
+  onLoadInformation: () => Promise<BarangayInformation>
 }) {
   const [name, setName] = useState("")
   const [contact, setContact] = useState("")
   const [residency, setResidency] = useState("")
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
+  const [informationOpen, setInformationOpen] = useState(false)
+  const [cascadeComplete, setCascadeComplete] = useState(false)
+  const [informationClosing, setInformationClosing] = useState(false)
+  const [loginReturning, setLoginReturning] = useState(false)
+  const [informationLoading, setInformationLoading] = useState(false)
+  const [informationError, setInformationError] = useState("")
+  const cascadeTimer = useRef<number | null>(null)
+
+  useEffect(
+    () => () => {
+      if (cascadeTimer.current !== null) {
+        window.clearTimeout(cascadeTimer.current)
+      }
+    },
+    [],
+  )
+
+  async function toggleInformation() {
+    if (informationOpen) {
+      if (informationClosing || loginReturning) return
+      setInformationClosing(true)
+      const reducedMotion = window.matchMedia(
+        "(prefers-reduced-motion: reduce)",
+      ).matches
+      cascadeTimer.current = window.setTimeout(() => {
+        setInformationOpen(false)
+        setCascadeComplete(false)
+        setInformationClosing(false)
+        setLoginReturning(true)
+        cascadeTimer.current = window.setTimeout(() => {
+          setLoginReturning(false)
+          cascadeTimer.current = null
+        }, reducedMotion ? 0 : 800)
+      }, reducedMotion ? 0 : 650)
+      return
+    }
+
+    setInformationOpen(true)
+    setCascadeComplete(false)
+    setInformationClosing(false)
+    const cascadeDuration = window.matchMedia(
+      "(prefers-reduced-motion: reduce)",
+    ).matches
+      ? 0
+      : 800
+    cascadeTimer.current = window.setTimeout(() => {
+      setCascadeComplete(true)
+      cascadeTimer.current = null
+    }, cascadeDuration)
+    if (information || informationLoading) return
+
+    setInformationLoading(true)
+    setInformationError("")
+    try {
+      await onLoadInformation()
+    } catch (reason) {
+      setInformationError(
+        reason instanceof Error
+          ? reason.message
+          : "Could not load barangay information.",
+      )
+    } finally {
+      setInformationLoading(false)
+    }
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault()
@@ -772,86 +855,248 @@ function Login({
     }
   }
 
+  const visibleBarangayAnnouncements = announcements.filter(
+    (announcement) => announcement.status !== "trash",
+  )
+
   return (
-    <main className="login-page">
-      <div className="hall-photo" />
-      <section className="login-panel">
-        <div className="login-quick-actions">
-          <button
-            className="phonebook-entry-button"
-            type="button"
-            onClick={onPhonebook}
-            aria-label="Open emergency phone directory"
-          >
-            <span>
-              <img src={`${assets}/phone-handset.svg`} alt="" />
-            </span>
-            <b>Phone</b>
-          </button>
-          <button
-            className="phonebook-entry-button"
-            type="button"
-            onClick={onAdmin}
-            aria-label="Admin login"
-          >
-            <span>
-              <img src={`${assets}/f5cb5.png`} alt="" />
-            </span>
-            <b>Admin</b>
-          </button>
-        </div>
-        <Brand large />
-        <form className="login-form" onSubmit={submit}>
-          <label>
-            Name:
-            <input
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              required
-            />
-          </label>
-          <label>
-            Phone / Email:
-            <input
-              value={contact}
-              onChange={(event) => setContact(event.target.value)}
-              required
-            />
-          </label>
-          <label>
-            Residency:
-            <textarea
-              value={residency}
-              onChange={(event) => setResidency(event.target.value)}
-              required
-            />
-          </label>
-          {error && (
-            <p className="login-error" role="alert">
-              {error}
+    <main
+      className={`login-page${informationOpen ? " login-page--information-open" : ""}${informationOpen && !cascadeComplete ? " login-page--information-cascading" : ""}${informationClosing ? " login-page--information-closing" : ""}${loginReturning ? " login-page--login-returning" : ""}`}
+    >
+      <button
+        className="barangay-information-entry"
+        type="button"
+        disabled={
+          informationClosing ||
+          loginReturning ||
+          (informationOpen && !cascadeComplete)
+        }
+        aria-expanded={informationOpen}
+        aria-controls="barangay-information-page"
+        onClick={() => void toggleInformation()}
+      >
+        {informationOpen && cascadeComplete
+          ? "Back to Log-in"
+          : "Barangay Information"}
+      </button>
+      {informationOpen && cascadeComplete && (
+        <section
+          className="barangay-information-page"
+          id="barangay-information-page"
+          aria-labelledby="barangay-information-title"
+        >
+          <div className="barangay-information-heading">
+            <span>YOUR COMMUNITY</span>
+            <h1 id="barangay-information-title">Barangay Information</h1>
+            <p>Meet your barangay officials and learn about our community.</p>
+          </div>
+          {informationLoading ? (
+            <p className="barangay-information-state" role="status">
+              Loading barangay information…
             </p>
-          )}
-          <button
-            className="black-pill"
-            type="submit"
-            disabled={busy}
-            aria-busy={busy}
-            aria-label={busy ? "Starting resident session" : undefined}
-          >
-            {busy ? <LoadingCoin size="inline" /> : "Log-in"}
-          </button>
-          <small>
-            This is for recording purposes only
-            <br />
-            Please make sure information is correct
-          </small>
-          <div className="login-support-links">
-            <button className="help-link" type="button" onClick={onHelp}>
-              Ask for help
+          ) : informationError ? (
+            <p className="barangay-information-state" role="alert">
+              {informationError}
+            </p>
+          ) : information ? (
+            <div className="barangay-information-sections">
+              <section
+                className="barangay-information-section"
+                aria-labelledby="barangay-officials-title"
+              >
+                <h2 id="barangay-officials-title">Barangay Officials</h2>
+                {information.officials.length ? (
+                  <div className="barangay-officials-grid">
+                    {information.officials.map((official) => (
+                      <article
+                        className="barangay-official-card"
+                        key={official.id}
+                      >
+                        {official.photoUrl ? (
+                          <img
+                            src={official.photoUrl}
+                            alt={`${official.name} profile`}
+                          />
+                        ) : (
+                          <span className="barangay-official-avatar" aria-hidden>
+                            {official.name.trim().charAt(0).toUpperCase()}
+                          </span>
+                        )}
+                        <div>
+                          <h3>{official.name}</h3>
+                          <p className="barangay-official-position">
+                            {official.position}
+                          </p>
+                          {official.bio && <p>{official.bio}</p>}
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="barangay-information-empty">
+                    Barangay officials will be listed here.
+                  </p>
+                )}
+              </section>
+              <section
+                className="barangay-information-section"
+                aria-labelledby="about-barangay-title"
+              >
+                <h2 id="about-barangay-title">About Barangay</h2>
+                <div className="barangay-about-copy">
+                  {information.aboutText}
+                </div>
+              </section>
+              <section
+                className="barangay-information-section"
+                aria-labelledby="barangay-announcements-title"
+              >
+                <h2 id="barangay-announcements-title">Announcements</h2>
+                {visibleBarangayAnnouncements.length ? (
+                  <div className="announcements barangay-page-announcements">
+                    {visibleBarangayAnnouncements.map((announcement) => (
+                      <article
+                        className={`announcement-card${announcement.status === "disabled" ? " announcement-card--disabled" : ""}`}
+                        key={announcement.id ?? announcement.title}
+                      >
+                        {announcement.image && (
+                          <img
+                            className="announcement-image"
+                            src={announcement.image}
+                            alt=""
+                          />
+                        )}
+                        <div>
+                          <time>{announcement.date}</time>
+                          <span>{announcement.tag}</span>
+                          {announcement.status === "disabled" && (
+                            <span className="announcement-status-badge">
+                              Disabled
+                            </span>
+                          )}
+                        </div>
+                        <h3>{announcement.title}</h3>
+                        <p>{announcement.body}</p>
+                        {announcement.externalUrl &&
+                          (announcement.status === "disabled" ? (
+                            <span className="announcement-form-link announcement-form-link--disabled">
+                              Link unavailable
+                            </span>
+                          ) : (
+                            <a
+                              className="announcement-form-link"
+                              href={announcement.externalUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              Open link
+                            </a>
+                          ))}
+                        {(announcement.linkedFormKind ||
+                          announcement.linkedFormId) && (
+                          <p className="barangay-announcement-form-note">
+                            {announcement.status === "disabled"
+                              ? "This announcement is currently disabled."
+                              : "Sign in to open the linked resident form."}
+                          </p>
+                        )}
+                      </article>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="barangay-information-empty">
+                    No announcements have been published yet.
+                  </p>
+                )}
+              </section>
+            </div>
+          ) : null}
+        </section>
+      )}
+      <div
+        className={`login-scene${cascadeComplete ? " login-scene--hidden" : ""}`}
+        inert={informationOpen || loginReturning}
+        aria-hidden={informationOpen || loginReturning}
+      >
+        <div className="hall-photo" />
+        <section className="login-panel">
+          <div className="login-quick-actions">
+            <button
+              className="phonebook-entry-button"
+              type="button"
+              onClick={onPhonebook}
+              aria-label="Open emergency phone directory"
+            >
+              <span>
+                <img src={`${assets}/phone-handset.svg`} alt="" />
+              </span>
+              <b>Contacts</b>
+            </button>
+            <button
+              className="phonebook-entry-button"
+              type="button"
+              onClick={onAdmin}
+              aria-label="Admin login"
+            >
+              <span>
+                <img src={`${assets}/f5cb5.png`} alt="" />
+              </span>
+              <b>Admin</b>
             </button>
           </div>
-        </form>
-      </section>
+          <Brand large />
+          <form className="login-form" onSubmit={submit}>
+            <label>
+              Name:
+              <input
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                required
+              />
+            </label>
+            <label>
+              Phone / Email:
+              <input
+                value={contact}
+                onChange={(event) => setContact(event.target.value)}
+                required
+              />
+            </label>
+            <label>
+              Residency:
+              <textarea
+                value={residency}
+                onChange={(event) => setResidency(event.target.value)}
+                required
+              />
+            </label>
+            {error && (
+              <p className="login-error" role="alert">
+                {error}
+              </p>
+            )}
+            <button
+              className="black-pill"
+              type="submit"
+              disabled={busy}
+              aria-busy={busy}
+              aria-label={busy ? "Starting resident session" : undefined}
+            >
+              {busy ? <LoadingCoin size="inline" /> : "Log-in"}
+            </button>
+            <small>
+              This is for recording purposes only
+              <br />
+              Please make sure information is correct
+            </small>
+            <div className="login-support-links">
+              <button className="help-link" type="button" onClick={onHelp}>
+                Ask for help
+              </button>
+            </div>
+          </form>
+        </section>
+      </div>
     </main>
   )
 }
@@ -1306,6 +1551,10 @@ function Home({
     })
   }
 
+  const visibleAnnouncementItems = announcementItems.filter(
+    (item) => item.status !== "trash",
+  )
+
   return (
     <main className="screen-content home-page">
       <section className="quick-actions">
@@ -1487,45 +1736,71 @@ function Home({
       </form>
       <h1 className="section-heading">Announcements</h1>
       <section className="announcements">
-        {announcementItems.map((item) => (
-          <article className="announcement-card" key={item.title}>
-            {item.image && (
-              <img className="announcement-image" src={item.image} alt="" />
-            )}
-            <div>
-              <time>{item.date}</time>
-              <span>{item.tag}</span>
-            </div>
-            <h2>{item.title}</h2>
-            <p>{item.body}</p>
-            {(item.linkedFormKind !== undefined ||
-              (item.linkedFormId &&
-                customForms.find(
-                  (form) => String(form.id) === item.linkedFormId,
-                ))) && (
-              <button
-                className="announcement-form-link"
-                onClick={() =>
-                  onOpenAnnouncementForm(item.linkedFormKind, item.linkedFormId)
-                }
-              >
-                {item.linkedFormKind?.startsWith("feedback")
-                  ? "Open form"
-                  : "Register"}
-              </button>
-            )}
-            {item.externalUrl && (
-              <a
-                className="announcement-form-link"
-                href={item.externalUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                Open link
-              </a>
-            )}
-          </article>
-        ))}
+        {visibleAnnouncementItems.map((item) => {
+          const linkedCustomForm = item.linkedFormId
+            ? customForms.find(
+                (form) => String(form.id) === item.linkedFormId,
+              )
+            : undefined
+          const hasLinkedForm =
+            item.linkedFormKind !== undefined || Boolean(linkedCustomForm)
+          const actionDisabled =
+            item.status === "disabled" ||
+            linkedCustomForm?.status === "disabled"
+
+          return (
+            <article
+              className={`announcement-card${item.status === "disabled" ? " announcement-card--disabled" : ""}`}
+              key={item.id ?? item.title}
+            >
+              {item.image && (
+                <img className="announcement-image" src={item.image} alt="" />
+              )}
+              <div>
+                <time>{item.date}</time>
+                <span>{item.tag}</span>
+                {item.status === "disabled" && (
+                  <span className="announcement-status-badge">Disabled</span>
+                )}
+              </div>
+              <h2>{item.title}</h2>
+              <p>{item.body}</p>
+              {hasLinkedForm && (
+                <button
+                  className="announcement-form-link"
+                  disabled={actionDisabled}
+                  onClick={() =>
+                    onOpenAnnouncementForm(
+                      item.linkedFormKind,
+                      item.linkedFormId,
+                    )
+                  }
+                >
+                  {actionDisabled
+                    ? "Unavailable"
+                    : item.linkedFormKind?.startsWith("feedback")
+                      ? "Open form"
+                      : "Register"}
+                </button>
+              )}
+              {item.externalUrl &&
+                (item.status === "disabled" ? (
+                  <span className="announcement-form-link announcement-form-link--disabled">
+                    Link unavailable
+                  </span>
+                ) : (
+                  <a
+                    className="announcement-form-link"
+                    href={item.externalUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Open link
+                  </a>
+                ))}
+            </article>
+          )
+        })}
       </section>
       {confirmTerminate && (
         <SessionConfirmModal
@@ -1699,6 +1974,10 @@ function Forms({
   customForms: CustomForm[]
   onOpenCustomForm: (form: CustomForm) => void
 }) {
+  const visibleCustomForms = customForms.filter(
+    (form) => form.status !== "trash",
+  )
+
   return (
     <main className="screen-content forms-page">
       <section className="forms-intro">
@@ -1777,7 +2056,7 @@ function Forms({
         secondAction="Private feedback"
         onSecondClick={() => onOpenForm("feedback-private")}
       />
-      {customForms.map((form, index) => (
+      {visibleCustomForms.map((form, index) => (
         <FormOption
           key={form.id}
           number={String(index + 7).padStart(2, "0")}
@@ -1786,8 +2065,11 @@ function Forms({
           description={
             form.description || "Complete this barangay form online."
           }
-          action="Fill up form"
-          onClick={() => onOpenCustomForm(form)}
+          action={form.status === "disabled" ? "Unavailable" : "Fill up form"}
+          disabled={form.status === "disabled"}
+          onClick={() => {
+            if (form.status === "active") onOpenCustomForm(form)
+          }}
         />
       ))}
     </main>
@@ -1803,6 +2085,7 @@ function FormOption({
   onClick,
   secondAction,
   onSecondClick,
+  disabled = false,
 }: {
   number: string
   eyebrow: string
@@ -1812,9 +2095,10 @@ function FormOption({
   onClick: () => void
   secondAction?: string
   onSecondClick?: () => void
+  disabled?: boolean
 }) {
   return (
-    <section className="form-option">
+    <section className={`form-option${disabled ? " form-option--disabled" : ""}`}>
       <div className="form-option-heading">
         <div>
           <span>{eyebrow}</span>
@@ -1823,7 +2107,7 @@ function FormOption({
         <b>{number}</b>
       </div>
       <p>{description}</p>
-      <button onClick={onClick}>
+      <button onClick={onClick} disabled={disabled}>
         {action}
         <span aria-hidden>→</span>
       </button>
@@ -2236,10 +2520,27 @@ function DocumentRequestForm({
   )
   const savedValue = (name: string) =>
     resubmission?.details?.find(([key]) => key === name)?.[1] ?? ""
+  const isDocument = (name: string) => document.name.includes(name)
 
   async function submit(event: FormEvent) {
     event.preventDefault()
     const data = new FormData(event.currentTarget as HTMLFormElement)
+    const details = Array.from(data.entries())
+      .filter(
+        (entry): entry is [string, string] => typeof entry[1] === "string",
+      )
+      .filter(([name]) => name !== "copies")
+    const missingFields = getMissingRequiredRequestDetailKeys(
+      document.name,
+      details,
+    )
+    if (missingFields.length > 0) {
+      setSubmitError(
+        `Complete the required fields: ${missingFields.map(formatRequestDetailLabel).join(", ")}.`,
+      )
+      return
+    }
+
     setSaving(true)
     setSubmitError("")
     try {
@@ -2248,11 +2549,6 @@ function DocumentRequestForm({
         .filter(
           (value): value is File => value instanceof File && value.size > 0,
         )
-      const details = Array.from(data.entries())
-        .filter(
-          (entry): entry is [string, string] => typeof entry[1] === "string",
-        )
-        .filter(([name]) => name !== "copies")
       const requestSubmittedAt = new Date().toLocaleString()
       await onSubmitRequest({
         id: referenceCode,
@@ -2407,7 +2703,9 @@ function DocumentRequestForm({
                   />
                 </label>
                 <label className="wide-field">
-                  Complete barangay address
+                  {document.name.includes("BUSINESS")
+                    ? "Business address / location"
+                    : "Complete barangay address"}
                   <input
                     name="address"
                     placeholder="House number, street, zone"
@@ -2415,8 +2713,54 @@ function DocumentRequestForm({
                     required
                   />
                 </label>
+                {isDocument("AMICABLE SETTLEMENT") && (
+                  <>
+                    <label>
+                      Respondent’s full name
+                      <input
+                        name="respondentName"
+                        defaultValue={savedValue("respondentName")}
+                        required
+                      />
+                    </label>
+                    <label>
+                      Barangay case number
+                      <input
+                        name="caseNumber"
+                        defaultValue={savedValue("caseNumber")}
+                        required
+                      />
+                    </label>
+                    <label>
+                      Settlement date
+                      <input
+                        name="settlementDate"
+                        type="date"
+                        defaultValue={savedValue("settlementDate")}
+                        required
+                      />
+                    </label>
+                  </>
+                )}
                 {document.category === "Identification" && (
                   <>
+                    <label>
+                      Civil status
+                      <select
+                        name="civilStatus"
+                        defaultValue={savedValue("civilStatus")}
+                        required
+                      >
+                        <option value="" disabled>
+                          Select civil status
+                        </option>
+                        {["Single", "Married", "Widowed", "Separated"].map(
+                          (status) => (
+                            <option key={status}>{status}</option>
+                          ),
+                        )}
+                      </select>
+                    </label>
                     <label>
                       Blood type
                       <select
@@ -2466,14 +2810,133 @@ function DocumentRequestForm({
                   </>
                 )}
                 {document.name.includes("GUARDIANSHIP") && (
-                  <label className="wide-field">
-                    Minor or ward’s full name
+                  <>
+                    <label>
+                      Minor or ward’s full name
+                      <input
+                        name="wardName"
+                        defaultValue={savedValue("wardName")}
+                        required
+                      />
+                    </label>
+                    <label>
+                      Minor or ward’s date of birth
+                      <input
+                        name="wardBirthDate"
+                        type="date"
+                        defaultValue={savedValue("wardBirthDate")}
+                        required
+                      />
+                    </label>
+                    <label className="wide-field">
+                      Relationship to the minor
+                      <input
+                        name="relationship"
+                        defaultValue={savedValue("relationship")}
+                        required
+                      />
+                    </label>
+                  </>
+                )}
+                {isDocument("CERTIFICATE OF RESIDENCY") && (
+                  <>
+                    <label>
+                      Gender
+                      <select
+                        name="gender"
+                        defaultValue={savedValue("gender")}
+                        required
+                      >
+                        <option value="" disabled>
+                          Select gender
+                        </option>
+                        {["Female", "Male", "Prefer not to say"].map(
+                          (gender) => (
+                            <option key={gender}>{gender}</option>
+                          ),
+                        )}
+                      </select>
+                    </label>
+                    <label>
+                      Civil status
+                      <select
+                        name="civilStatus"
+                        defaultValue={savedValue("civilStatus")}
+                        required
+                      >
+                        <option value="" disabled>
+                          Select civil status
+                        </option>
+                        {["Single", "Married", "Widowed", "Separated"].map(
+                          (status) => (
+                            <option key={status}>{status}</option>
+                          ),
+                        )}
+                      </select>
+                    </label>
+                    <label>
+                      Years of residency
+                      <input
+                        name="residenceYears"
+                        type="number"
+                        min="0"
+                        defaultValue={savedValue("residenceYears")}
+                        required
+                      />
+                    </label>
+                  </>
+                )}
+                {isDocument("INDIGENCY") && (
+                  <label>
+                    Monthly household income
                     <input
-                      name="wardName"
-                      defaultValue={savedValue("wardName")}
+                      name="householdIncome"
+                      type="number"
+                      min="0"
+                      defaultValue={savedValue("householdIncome")}
                       required
                     />
                   </label>
+                )}
+                {isDocument("FIRST-TIME JOBSEEKER") && (
+                  <label>
+                    Years of residency
+                    <input
+                      name="residenceYears"
+                      type="number"
+                      min="0"
+                      defaultValue={savedValue("residenceYears")}
+                      required
+                    />
+                  </label>
+                )}
+                {isDocument("NO OBJECTION") && (
+                  <>
+                    <label>
+                      Event or project
+                      <input
+                        name="eventName"
+                        defaultValue={savedValue("eventName")}
+                        required
+                      />
+                    </label>
+                    <label>
+                      Organizer
+                      <input
+                        name="organizer"
+                        defaultValue={savedValue("organizer")}
+                        required
+                      />
+                    </label>
+                    <label className="wide-field">
+                      Event or project location
+                      <input
+                        name="eventLocation"
+                        defaultValue={savedValue("eventLocation")}
+                        required
+                      />
+                    </label>
+                  </>
                 )}
                 {document.name.includes("OTHER DOCUMENT") && (
                   <label className="wide-field">
@@ -2701,7 +3164,7 @@ function CustomResidentForm({
         submitted: new Date().toLocaleDateString(),
         answers: form.questions.map((question) => [
           question.label,
-          String(data.get(`question-${question.id}`)),
+          String(data.get(`question-${question.id}`) ?? ""),
         ]),
       })
       setSubmitted(true)
@@ -2758,33 +3221,56 @@ function CustomResidentForm({
                 <input name="residentName" required />
               </label>
               {form.questions.map((question) => (
-                <label className="wide-field" key={question.id}>
-                  {question.label}
+                <fieldset
+                  className="wide-field custom-form-question"
+                  key={question.id}
+                >
+                  <legend>
+                    {question.label}
+                    {question.required && <span aria-hidden="true"> *</span>}
+                  </legend>
+                  {question.imageUrl && (
+                    <img
+                      className="custom-form-question-image"
+                      src={question.imageUrl}
+                      alt={`Image for ${question.label}`}
+                    />
+                  )}
                   {question.type === "paragraph" ? (
                     <textarea
                       name={`question-${question.id}`}
                       required={question.required}
+                      aria-label={question.label}
                     />
                   ) : question.type === "multiple" ? (
-                    <select
-                      name={`question-${question.id}`}
-                      defaultValue=""
-                      required={question.required}
+                    <div
+                      className="custom-form-options"
+                      role="radiogroup"
+                      aria-label={question.label}
                     >
-                      <option value="" disabled>
-                        Select an option
-                      </option>
-                      {question.options.map((option) => (
-                        <option key={option}>{option}</option>
+                      {question.options.map((option, index) => (
+                        <label
+                          className="custom-form-option"
+                          key={`${question.id}-${index}`}
+                        >
+                          <input
+                            type="radio"
+                            name={`question-${question.id}`}
+                            value={option}
+                            required={question.required}
+                          />
+                          <span>{option}</span>
+                        </label>
                       ))}
-                    </select>
+                    </div>
                   ) : (
                     <input
                       name={`question-${question.id}`}
                       required={question.required}
+                      aria-label={question.label}
                     />
                   )}
-                </label>
+                </fieldset>
               ))}
             </div>
             <label className="consent-field">
@@ -3051,6 +3537,10 @@ export default function App() {
     useState<ResidentRequest | null>(null)
   const [residentAnnouncements, setResidentAnnouncements] =
     useState<CreatedAnnouncement[]>([])
+  const [barangayPageAnnouncements, setBarangayPageAnnouncements] =
+    useState<CreatedAnnouncement[]>([])
+  const [barangayInformation, setBarangayInformation] =
+    useState<BarangayInformation | null>(null)
   const [customForms, setCustomForms] = useState<CustomForm[]>([])
   const [selectedCustomForm, setSelectedCustomForm] =
     useState<CustomForm | null>(null)
@@ -3120,6 +3610,8 @@ export default function App() {
             setUserPermissions(role.permissions)
             setShowAdminPin(false)
             setResidentAnnouncements(data.announcements)
+            setBarangayPageAnnouncements(data.announcements)
+            setBarangayInformation(data.barangayInformation)
             setCustomForms(data.forms)
             setResidentRequests(data.requests)
             setResidentResponses(data.responses)
@@ -3146,6 +3638,7 @@ export default function App() {
           setCurrentUserId(null)
           setActiveSessionId(savedSessionId)
           setResidentAnnouncements(data.announcements)
+          setBarangayPageAnnouncements(data.announcements)
           setCustomForms(data.forms)
           setResidentRequests([])
           setScreenState("home")
@@ -3279,6 +3772,8 @@ export default function App() {
 
   function applyAdminData(data: Awaited<ReturnType<typeof loadAdminData>>) {
     setResidentAnnouncements(data.announcements)
+    setBarangayPageAnnouncements(data.announcements)
+    setBarangayInformation(data.barangayInformation)
     setCustomForms(data.forms)
     setResidentRequests(data.requests)
     setResidentResponses(data.responses)
@@ -3292,6 +3787,17 @@ export default function App() {
     const data = await loadAdminData()
     setStaffAuditEvents(data.auditEvents)
   }, [])
+
+  async function fetchBarangayInformation() {
+    if (barangayInformation) return barangayInformation
+    const [information, announcements] = await Promise.all([
+      loadBarangayInformation(),
+      loadPublicBarangayAnnouncements(),
+    ])
+    setBarangayInformation(information)
+    setBarangayPageAnnouncements(announcements)
+    return information
+  }
 
   async function beginResidentSession(profile: LoginProfile) {
     const { record, token } = await startResidentSession(profile)
@@ -3307,6 +3813,7 @@ export default function App() {
       setCurrentUserId(null)
       setActiveSessionId(record.id)
       setResidentAnnouncements(data.announcements)
+      setBarangayPageAnnouncements(data.announcements)
       setCustomForms(data.forms)
       setResidentRequests([])
       setBackendError("")
@@ -3559,6 +4066,9 @@ export default function App() {
           onHelp={() => setScreen("help")}
           onPhonebook={() => setScreen("phonebook")}
           onAdmin={() => setShowAdminPin(true)}
+          information={barangayInformation}
+          announcements={barangayPageAnnouncements}
+          onLoadInformation={fetchBarangayInformation}
         />
         {showAdminPin && (
           <AdminPinModal
@@ -3604,17 +4114,107 @@ export default function App() {
             ),
           )
         }}
+        announcements={residentAnnouncements}
         onAnnouncementCreated={async (announcement) => {
           if (!currentUserId)
             throw new Error("Your administrator session has expired.")
           const saved = await createAnnouncement(announcement, currentUserId)
-          setResidentAnnouncements([saved, ...residentAnnouncements])
+          setResidentAnnouncements((current) => [saved, ...current])
+          setBarangayPageAnnouncements((current) => [saved, ...current])
+        }}
+        onAnnouncementUpdated={async (announcement) => {
+          if (!currentUserId)
+            throw new Error("Your administrator session has expired.")
+          const result = await updateAnnouncement(announcement, currentUserId)
+          setResidentAnnouncements((current) =>
+            current.map((item) =>
+              item.id === result.announcement.id ? result.announcement : item,
+            ),
+          )
+          setBarangayPageAnnouncements((current) =>
+            current.map((item) =>
+              item.id === result.announcement.id ? result.announcement : item,
+            ),
+          )
+          return result
+        }}
+        onAnnouncementDeleted={async (id) => {
+          if (!currentUserId)
+            throw new Error("Your administrator session has expired.")
+          const warning = await deleteAnnouncement(id)
+          setResidentAnnouncements((current) =>
+            current.filter((item) => item.id !== id),
+          )
+          setBarangayPageAnnouncements((current) =>
+            current.filter((item) => item.id !== id),
+          )
+          return warning
+        }}
+        onAnnouncementStatusChanged={async (id, status) => {
+          if (!currentUserId)
+            throw new Error("Your administrator session has expired.")
+          await updateAnnouncementStatus(id, status)
+          setResidentAnnouncements((current) =>
+            current.map((item) =>
+              item.id === id ? { ...item, status } : item,
+            ),
+          )
+          setBarangayPageAnnouncements((current) =>
+            current.map((item) =>
+              item.id === id ? { ...item, status } : item,
+            ),
+          )
+        }}
+        barangayInformation={
+          barangayInformation ?? {
+            aboutText: "",
+            officials: [],
+          }
+        }
+        onSaveBarangayInformation={async (information) => {
+          if (!currentUserId)
+            throw new Error("Your administrator session has expired.")
+          const saved = await saveBarangayInformation(information, currentUserId)
+          setBarangayInformation(saved)
+          return saved
         }}
         onFormCreated={async (form) => {
           if (!currentUserId)
             throw new Error("Your administrator session has expired.")
           const saved = await createCustomForm(form, currentUserId)
-          setCustomForms([saved, ...customForms])
+          setCustomForms((current) => [saved, ...current])
+        }}
+        onFormUpdated={async (form) => {
+          if (!currentUserId)
+            throw new Error("Your administrator session has expired.")
+          const result = await updateCustomForm(form, currentUserId)
+          setCustomForms((current) =>
+            current.map((item) =>
+              String(item.id) === String(result.form.id)
+                ? result.form
+                : item,
+            ),
+          )
+          return result
+        }}
+        onFormStatusChanged={async (id, status) => {
+          if (!currentUserId)
+            throw new Error("Your administrator session has expired.")
+          await updateCustomFormStatus(id, status)
+          setCustomForms((current) =>
+            current.map((item) =>
+              String(item.id) === id ? { ...item, status } : item,
+            ),
+          )
+        }}
+        onFormDeleted={async (id) => {
+          if (!currentUserId)
+            throw new Error("Your administrator session has expired.")
+          const warning = await deleteCustomForm(id)
+          setCustomForms((current) =>
+            current.filter((item) => String(item.id) !== id),
+          )
+          return warning
         }}
         onCreateStaffAccount={async (
           displayName,
@@ -3717,7 +4317,7 @@ export default function App() {
             const form = customForms.find(
               (candidate) => String(candidate.id) === formId,
             )
-            if (!form) return
+            if (!form || form.status !== "active") return
             setSelectedCustomForm(form)
             setCustomFormReturnScreen("home")
             setScreen("custom-form")
@@ -3778,6 +4378,7 @@ export default function App() {
           }}
           customForms={customForms}
           onOpenCustomForm={(form) => {
+            if (form.status !== "active") return
             setSelectedCustomForm(form)
             setCustomFormReturnScreen("forms")
             setScreen("custom-form")

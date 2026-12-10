@@ -1,3 +1,5 @@
+export type ManagedContentStatus = "active" | "disabled" | "trash"
+
 export type CreatedAnnouncement = {
   id?: string
 
@@ -18,6 +20,30 @@ export type CreatedAnnouncement = {
   image?: string
 
   imageFile?: File
+
+  removeImage?: boolean
+
+  status?: ManagedContentStatus
+}
+
+export type BarangayOfficial = {
+  id: string
+  name: string
+  position: string
+  bio: string
+  photoUrl?: string
+  photoPath?: string
+  photoFile?: File
+  signatureUrl?: string
+  signaturePath?: string
+  signatureFile?: File
+  isConciliator?: boolean
+  isChairman?: boolean
+}
+
+export type BarangayInformation = {
+  aboutText: string
+  officials: BarangayOfficial[]
 }
 
 export const residentFormKinds = [
@@ -42,6 +68,12 @@ export type CustomQuestion = {
   options: string[]
 
   required: boolean
+
+  imagePath?: string
+
+  imageUrl?: string
+
+  imageFile?: File
 }
 
 export type CustomForm = {
@@ -53,7 +85,7 @@ export type CustomForm = {
 
   questions: CustomQuestion[]
 
-  status?: "active" | "disabled" | "trash"
+  status?: ManagedContentStatus
 }
 
 export type RequestStatus = "Received" | "Cancelled" | "Unavailable" | "Ready to go" | "Pending" | "Processing" | "Requested" | "To be announced" | "Completed"
@@ -142,8 +174,9 @@ export const staffPermissionOptions = [
   },
   {
     code: "announcements.manage",
-    label: "Manage announcements",
-    description: "Create and publish resident announcements.",
+    label: "Manage announcements and barangay page",
+    description:
+      "Publish resident announcements and manage public barangay information.",
   },
   {
     code: "forms.manage",

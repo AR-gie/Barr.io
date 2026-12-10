@@ -1,6 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2.118.0"
 
 import { corsHeaders } from "npm:@supabase/supabase-js@2.118.0/cors"
+import { getMissingRequiredRequestDetailKeys } from "../../../src/lib/requestDocumentTemplate.ts"
 
 const allowedAttachmentTypes = new Set([
   "application/pdf",
@@ -78,7 +79,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
 }
 
-function isText(value: unknown, maxLength: number) {
+function isText(value: unknown, maxLength: number): value is string {
   return (
     typeof value === "string" &&
     value.trim().length > 0 &&
@@ -101,6 +102,12 @@ function isTextPairs(value: unknown): value is Array<[string, string]> {
   )
 }
 
+function hasRequiredRequestDetails(document: string, value: unknown) {
+  if (!isTextPairs(value)) return false
+
+  return getMissingRequiredRequestDetailKeys(document, value).length === 0
+}
+
 function isVisitToken(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9_-]{40,60}$/.test(value)
 }
@@ -121,7 +128,7 @@ function isSubmissionInput(value: unknown): value is SubmissionInput {
     Number.isInteger(value.copies) &&
     Number(value.copies) > 0 &&
     Number(value.copies) <= 50 &&
-    isTextPairs(value.details)
+    hasRequiredRequestDetails(value.document, value.details)
   ) {
     return true
   }
@@ -350,6 +357,13 @@ Deno.serve(async (request) => {
       success: false,
 
       error: "A request lookup cannot include attachments.",
+    })
+  }
+
+  if (payload.action === "request" && files.length === 0) {
+    return jsonResponse(400, {
+      success: false,
+      error: "Attach at least one of the listed requirements.",
     })
   }
 
