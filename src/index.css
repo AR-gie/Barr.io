@@ -3252,12 +3252,23 @@ button {
   }
 
   .barangay-information-sections {
-    grid-template-columns: minmax(0, 1.4fr) minmax(250px, 0.8fr);
-    align-items: start;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
   }
 
   .barangay-officials-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  @media (min-width: 760px) {
+    .barangay-information-sections {
+      grid-template-columns: minmax(0, 1.4fr) minmax(250px, 0.8fr);
+      align-items: start;
+    }
+
+    .barangay-officials-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
   }
 
   .login-quick-actions {
